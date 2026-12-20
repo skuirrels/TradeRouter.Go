@@ -1,0 +1,16 @@
+# Binaries and test artifacts
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+*.prof
+/traderouter-sample
+
+# OS and IDE files
+.DS_Store
+.idea/
+.vscode/
+.openidea/
