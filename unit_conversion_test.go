@@ -1,24 +1,17 @@
 package traderouter
 
 import (
-	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
 )
 
-func almostEqual(t *testing.T, got, want, tol float64, msg string) {
-	t.Helper()
-	if math.Abs(got-want) > tol {
-		t.Fatalf("%s: got %.9f, want %.9f (diff %.9f > tol %.9f)", msg, got, want, math.Abs(got-want), tol)
-	}
-}
-
-func TestUnitParsingAndFactors(t *testing.T) {
+func TestUnitParsingAndFactors_ShouldMatchExpected(t *testing.T) {
 	cases := []struct {
-		raw    string
-		unit   DistanceUnit
-		factor float64
+		unitStr        string
+		expectedUnit   DistanceUnit
+		expectedFactor float64
 	}{
 		{"km", UnitKm, 0.001},
 		{"m", UnitMeters, 1.0},
@@ -31,127 +24,269 @@ func TestUnitParsingAndFactors(t *testing.T) {
 		{"naut", UnitNauticalMiles, 0.000539956803},
 		{"nm", UnitNauticalMiles, 0.000539956803},
 		{"yd", UnitYards, 1.0936132983377078},
-		{" Kilometers ", UnitKm, 0.001},
-		{"METER", UnitMeters, 1.0},
-		{"miles", UnitMiles, 0.000621371192},
-		{"foot", UnitFeet, 3.28084},
-		{"inches", UnitInches, 39.370},
-		{"degree", UnitDegrees, 1.0 / 111325.0},
-		{"cm", UnitCentimeters, 100.0},
-		{"radians", UnitRadians, 1.0 / 6371008.8},
-		{"NauticalMiles", UnitNauticalMiles, 0.000539956803},
-		{"nautical", UnitNauticalMiles, 0.000539956803},
-		{"yard", UnitYards, 1.0936132983377078},
-		{"", UnitKm, 0.001},
-		{"   ", UnitKm, 0.001},
 	}
+
 	for _, tc := range cases {
-		u, err := ParseDistanceUnit(tc.raw)
-		if err != nil {
-			t.Fatalf("ParseDistanceUnit(%q) error: %v", tc.raw, err)
-		}
-		if u != tc.unit {
-			t.Fatalf("ParseDistanceUnit(%q) = %v, want %v", tc.raw, u, tc.unit)
-		}
-		f, err := u.ConversionFactorFromMeters()
-		if err != nil {
-			t.Fatalf("ConversionFactorFromMeters(%v) error: %v", u, err)
-		}
-		almostEqual(t, f, tc.factor, 1e-6, tc.raw)
-	}
+		t.Run(tc.unitStr, func(t *testing.T) {
+			parsed, err := ParseDistanceUnit(tc.unitStr)
+			if err != nil {
+				t.Fatalf("ParseDistanceUnit(%q) error: %v", tc.unitStr, err)
+			}
+			if parsed != tc.expectedUnit {
+				t.Fatalf("ParseDistanceUnit(%q) = %v, want %v", tc.unitStr, parsed, tc.expectedUnit)
+			}
 
-	if _, err := ParseDistanceUnit("furlong"); !errors.Is(err, ErrInvalidArgument) || !strings.Contains(err.Error(), "Unsupported distance unit: 'furlong'") {
-		t.Fatalf("expected invalid unit error, got %v", err)
+			factor, err := parsed.ConversionFactorFromMeters()
+			if err != nil {
+				t.Fatalf("ConversionFactorFromMeters(%v) error: %v", parsed, err)
+			}
+			almostEqual(t, factor, tc.expectedFactor, 1e-6, tc.unitStr)
+		})
 	}
 }
 
-func TestUnitRoundTripAndSpeedCoefficient(t *testing.T) {
-	for _, u := range AllDistanceUnits() {
-		s, err := u.UnitString()
-		if err != nil {
-			t.Fatalf("UnitString(%v) error: %v", u, err)
-		}
-		parsed, err := ParseDistanceUnit(s)
-		if err != nil || parsed != u {
-			t.Fatalf("round trip failed for %v -> %q -> %v (%v)", u, s, parsed, err)
-		}
-		factor, _ := u.ConversionFactorFromMeters()
-		coef, _ := u.SpeedCoefficient()
-		expected := 1852.0 * factor
-		almostEqual(t, coef, expected, expected*1e-5, s)
+func TestSpeedCoefficient_ShouldConvertKnotsCorrectly(t *testing.T) {
+	cases := []struct {
+		name         string
+		unit         DistanceUnit
+		expectedCoef float64
+	}{
+		{"km", UnitKm, 1.852},
+		{"m", UnitMeters, 1852.0},
+		{"mi", UnitMiles, 1.15078},
+		{"naut", UnitNauticalMiles, 1.0},
 	}
 
-	invalid := DistanceUnit(999)
-	if _, err := invalid.UnitString(); !errors.Is(err, ErrOutOfRange) {
-		t.Fatalf("expected ErrOutOfRange, got %v", err)
-	}
-	if _, err := invalid.ConversionFactorFromMeters(); !errors.Is(err, ErrInvalidArgument) {
-		t.Fatalf("expected ErrOutOfRange to match ErrInvalidArgument, got %v", err)
-	}
-	if _, err := invalid.SpeedCoefficient(); !errors.Is(err, ErrOutOfRange) {
-		t.Fatalf("expected ErrOutOfRange, got %v", err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			coef, err := tc.unit.SpeedCoefficient()
+			if err != nil {
+				t.Fatalf("SpeedCoefficient(%v) error: %v", tc.unit, err)
+			}
+			almostEqual(t, coef, tc.expectedCoef, 1e-4, tc.name)
+		})
 	}
 }
 
-func TestHaversineAndDuration(t *testing.T) {
+func TestHaversineDistance_KnownPoints_ShouldBeAccurate(t *testing.T) {
+	// London (0.1278 W, 51.5074 N) to Paris (2.3522 E, 48.8566 N) ~ 343 km
 	london := Coordinate{Longitude: -0.1278, Latitude: 51.5074}
 	paris := Coordinate{Longitude: 2.3522, Latitude: 48.8566}
+
 	distKm, err := Distance(london, paris, UnitKm)
-	if err != nil || distKm < 340 || distKm > 350 {
-		t.Fatalf("London-Paris km: got %v, err %v", distKm, err)
-	}
-	distNaut, _ := Distance(london, paris, UnitNauticalMiles)
-	if distNaut < 180 || distNaut > 190 {
-		t.Fatalf("London-Paris naut: got %v", distNaut)
-	}
-	distMiles, _ := Distance(london, paris, UnitMiles)
-	if distMiles < 210 || distMiles > 220 {
-		t.Fatalf("London-Paris mi: got %v", distMiles)
-	}
-
-	dur, err := CalculateDurationHours(24.0, 240.0, UnitNauticalMiles)
 	if err != nil {
-		t.Fatalf("duration error: %v", err)
+		t.Fatalf("Distance(km) error: %v", err)
 	}
-	almostEqual(t, dur, 10.0, 1e-4, "240 nm @ 24 kn")
-
-	pt := Coordinate{Longitude: 121.47, Latitude: 31.23}
-	zero, err := DistanceKm(pt, pt)
-	if err != nil || zero != 0.0 || math.IsNaN(zero) {
-		t.Fatalf("identical points: got %v, err %v", zero, err)
+	if distKm < 340.0 || distKm > 350.0 {
+		t.Fatalf("London-Paris km = %v, want in [340.0, 350.0]", distKm)
 	}
 
-	if _, err := DistanceKm(Coordinate{0, 91}, Coordinate{0, 0}); err == nil || !strings.Contains(err.Error(), "Latitude") {
-		t.Fatalf("expected latitude error, got %v", err)
+	distNaut, err := Distance(london, paris, UnitNauticalMiles)
+	if err != nil {
+		t.Fatalf("Distance(naut) error: %v", err)
+	}
+	if distNaut < 180.0 || distNaut > 190.0 {
+		t.Fatalf("London-Paris naut = %v, want in [180.0, 190.0]", distNaut)
 	}
 
-	if got := (Coordinate{Longitude: -0.19, Latitude: 51.1}).String(); got != "[-0.190000, 51.100000]" {
-		t.Fatalf("Coordinate.String() = %q", got)
+	distMiles, err := Distance(london, paris, UnitMiles)
+	if err != nil {
+		t.Fatalf("Distance(mi) error: %v", err)
+	}
+	if distMiles < 210.0 || distMiles > 220.0 {
+		t.Fatalf("London-Paris mi = %v, want in [210.0, 220.0]", distMiles)
 	}
 }
 
-func TestRouteLengthAndDurationConsistentAcrossUnits(t *testing.T) {
-	origin := Coordinate{5.333333, 43.333333}
-	dest := Coordinate{18.366667, -33.916667}
-	inKm, err := Calculate(origin, dest, NewOptions())
+func TestDurationHours_Calculation_ShouldBeAccurate(t *testing.T) {
+	// 240 nautical miles at 24 knots should take exactly 10 hours
+	duration, err := CalculateDurationHours(24.0, 240.0, UnitNauticalMiles)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("CalculateDurationHours(naut) error: %v", err)
 	}
-	for _, u := range AllDistanceUnits() {
-		opts := NewOptions()
-		opts.Units = u
-		inUnit, err := Calculate(origin, dest, opts)
+	almostEqual(t, duration, 10.0, 1e-4, "240 nm at 24 kn")
+
+	// 1852 km at 24 knots (~44.448 km/h) should take ~41.67 hours
+	kmDuration, err := CalculateDurationHours(24.0, 1852.0, UnitKm)
+	if err != nil {
+		t.Fatalf("CalculateDurationHours(km) error: %v", err)
+	}
+	almostEqual(t, kmDuration, 1852.0/(24.0*1.852), 1e-4, "1852 km at 24 kn")
+}
+
+func TestHaversineDistance_IdenticalCoordinates_ReturnsZeroWithoutNaN(t *testing.T) {
+	pt := Coordinate{Longitude: 121.47, Latitude: 31.23}
+
+	dist, err := Distance(pt, pt, UnitKm)
+	if err != nil {
+		t.Fatalf("Distance error: %v", err)
+	}
+	if dist != 0.0 || math.IsNaN(dist) {
+		t.Fatalf("Distance(pt, pt) = %v, want 0.0 without NaN", dist)
+	}
+
+	distKm, err := DistanceKm(pt, pt)
+	if err != nil {
+		t.Fatalf("DistanceKm error: %v", err)
+	}
+	if distKm != 0.0 || math.IsNaN(distKm) {
+		t.Fatalf("DistanceKm(pt, pt) = %v, want 0.0 without NaN", distKm)
+	}
+}
+
+func TestUnknownDistanceUnit_IsRejectedByPublicConversionHelpers(t *testing.T) {
+	invalid := DistanceUnit(999)
+
+	_, err := invalid.UnitString()
+	assertErrIs(t, err, ErrOutOfRange, "")
+
+	_, err = invalid.ConversionFactorFromMeters()
+	assertErrIs(t, err, ErrOutOfRange, "")
+
+	_, err = invalid.SpeedCoefficient()
+	assertErrIs(t, err, ErrOutOfRange, "")
+}
+
+func TestHaversineDistance_RejectsInvalidCoordinates(t *testing.T) {
+	_, err := DistanceKm(Coordinate{Longitude: 0, Latitude: 91}, Coordinate{Longitude: 0, Latitude: 0})
+	assertErrIs(t, err, ErrInvalidArgument, "Latitude")
+}
+
+func TestUnitString_RoundTripsThroughParse(t *testing.T) {
+	for _, unit := range AllDistanceUnits() {
+		unitStr, err := unit.UnitString()
 		if err != nil {
-			t.Fatalf("unit %v error: %v", u, err)
+			t.Fatalf("UnitString(%v) error: %v", unit, err)
 		}
-		factor, _ := u.ConversionFactorFromMeters()
-		expected := inKm.Properties.Length * 1000.0 * factor
-		unitStr, _ := u.UnitString()
-		if inUnit.Properties.Units != unitStr {
-			t.Fatalf("got unit %q, want %q", inUnit.Properties.Units, unitStr)
+		t.Run(unitStr, func(t *testing.T) {
+			parsed, err := ParseDistanceUnit(unitStr)
+			if err != nil {
+				t.Fatalf("ParseDistanceUnit(%q) error: %v", unitStr, err)
+			}
+			if parsed != unit {
+				t.Fatalf("ParseDistanceUnit(%q) = %v, want %v", unitStr, parsed, unit)
+			}
+		})
+	}
+}
+
+func TestSpeedCoefficient_MatchesOneNauticalMileInTheSameUnit(t *testing.T) {
+	for _, unit := range AllDistanceUnits() {
+		unitStr, err := unit.UnitString()
+		if err != nil {
+			t.Fatalf("UnitString(%v) error: %v", unit, err)
 		}
-		almostEqual(t, inUnit.Properties.Length, expected, expected*1e-9, unitStr)
-		almostEqual(t, inUnit.Properties.DurationHours, inKm.Properties.DurationHours, inKm.Properties.DurationHours*1e-5, unitStr)
+		t.Run(unitStr, func(t *testing.T) {
+			factor, err := unit.ConversionFactorFromMeters()
+			if err != nil {
+				t.Fatalf("ConversionFactorFromMeters(%v) error: %v", unit, err)
+			}
+			coef, err := unit.SpeedCoefficient()
+			if err != nil {
+				t.Fatalf("SpeedCoefficient(%v) error: %v", unit, err)
+			}
+			oneNauticalMile := 1852.0 * factor
+			almostEqual(t, coef, oneNauticalMile, oneNauticalMile*1e-5, unitStr)
+		})
+	}
+}
+
+func TestParse_AcceptsAliasesAndDefaultsBlankToKilometres(t *testing.T) {
+	// C# also tests null -> Km; Go strings are non-nullable so "" covers empty/default.
+	cases := []struct {
+		name     string
+		unitStr  string
+		expected DistanceUnit
+	}{
+		{"kilometers_trimmed", " Kilometers ", UnitKm},
+		{"meter_upper", "METER", UnitMeters},
+		{"miles", "miles", UnitMiles},
+		{"foot", "foot", UnitFeet},
+		{"inches", "inches", UnitInches},
+		{"degree", "degree", UnitDegrees},
+		{"cm", "cm", UnitCentimeters},
+		{"radians", "radians", UnitRadians},
+		{"NauticalMiles", "NauticalMiles", UnitNauticalMiles},
+		{"nautical", "nautical", UnitNauticalMiles},
+		{"yard", "yard", UnitYards},
+		{"empty", "", UnitKm},
+		{"whitespace", "   ", UnitKm},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseDistanceUnit(tc.unitStr)
+			if err != nil {
+				t.Fatalf("ParseDistanceUnit(%q) error: %v", tc.unitStr, err)
+			}
+			if got != tc.expected {
+				t.Fatalf("ParseDistanceUnit(%q) = %v, want %v", tc.unitStr, got, tc.expected)
+			}
+		})
+	}
+}
+
+func TestParse_RejectsUnknownUnitAndListsValidOnes(t *testing.T) {
+	_, err := ParseDistanceUnit("furlong")
+	assertErrIs(t, err, ErrInvalidArgument, "")
+	const wantPrefix = "Unsupported distance unit: 'furlong'. Valid units:"
+	if !strings.HasPrefix(err.Error(), wantPrefix) {
+		t.Fatalf("expected error starting with %q, got %q", wantPrefix, err.Error())
+	}
+}
+
+func TestOptionsUnitString_ReadsAndWritesUnits(t *testing.T) {
+	options := NewOptions()
+	if err := options.SetUnitString("yd"); err != nil {
+		t.Fatalf("SetUnitString(\"yd\") error: %v", err)
+	}
+	if options.Units != UnitYards {
+		t.Fatalf("options.Units = %v, want UnitYards", options.Units)
+	}
+	unitStr, err := options.UnitString()
+	if err != nil {
+		t.Fatalf("options.UnitString() error: %v", err)
+	}
+	if unitStr != "yd" {
+		t.Fatalf("options.UnitString() = %q, want \"yd\"", unitStr)
+	}
+
+	err = options.SetUnitString("furlong")
+	assertErrIs(t, err, ErrInvalidArgument, "")
+}
+
+func TestRouteLengthAndDuration_AreConsistentAcrossUnits(t *testing.T) {
+	origin := Coordinate{Longitude: 5.333333, Latitude: 43.333333}
+	destination := Coordinate{Longitude: 18.366667, Latitude: -33.916667}
+	inKm, err := Calculate(origin, destination, NewOptions())
+	if err != nil {
+		t.Fatalf("Calculate(km) error: %v", err)
+	}
+
+	for _, unit := range AllDistanceUnits() {
+		unitStr, err := unit.UnitString()
+		if err != nil {
+			t.Fatalf("UnitString(%v) error: %v", unit, err)
+		}
+		t.Run(fmt.Sprintf("unit_%s", unitStr), func(t *testing.T) {
+			opts := NewOptions()
+			opts.Units = unit
+			inUnit, err := Calculate(origin, destination, opts)
+			if err != nil {
+				t.Fatalf("Calculate(%s) error: %v", unitStr, err)
+			}
+
+			factor, err := unit.ConversionFactorFromMeters()
+			if err != nil {
+				t.Fatalf("ConversionFactorFromMeters(%s) error: %v", unitStr, err)
+			}
+			expectedLength := inKm.Properties.Length * 1000.0 * factor
+			if inUnit.Properties.Units != unitStr {
+				t.Fatalf("inUnit.Properties.Units = %q, want %q", inUnit.Properties.Units, unitStr)
+			}
+			almostEqual(t, inUnit.Properties.Length, expectedLength, expectedLength*1e-9, unitStr+" length")
+			almostEqual(t, inUnit.Properties.DurationHours, inKm.Properties.DurationHours, inKm.Properties.DurationHours*1e-5, unitStr+" duration")
+		})
 	}
 }
 

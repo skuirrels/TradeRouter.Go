@@ -207,11 +207,15 @@ func validateHTTPBaseURL(raw, label string) (*url.URL, error) {
 		return nil, argErrorf("The %s base URI cannot be blank.", label)
 	}
 	u, err := url.Parse(raw)
-	if err != nil || !u.IsAbs() || u.Host == "" {
+	if err != nil || !u.IsAbs() {
 		return nil, argErrorf("The %s base URI must be absolute.", label)
 	}
-	if u.Scheme != "http" && u.Scheme != "https" {
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
 		return nil, argErrorf("The %s base URI must use HTTP or HTTPS.", label)
+	}
+	if u.Host == "" {
+		return nil, argErrorf("The %s base URI must be absolute.", label)
 	}
 	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return nil, argErrorf("The %s base URI cannot contain a query string or fragment.", label)

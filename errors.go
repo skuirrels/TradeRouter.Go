@@ -5,6 +5,14 @@ import (
 	"fmt"
 )
 
+type sentinelError struct {
+	msg    string
+	parent error
+}
+
+func (e *sentinelError) Error() string { return e.msg }
+func (e *sentinelError) Unwrap() error { return e.parent }
+
 // Sentinel errors returned by TradeRouter operations.
 // Callers should inspect errors using errors.Is.
 var (
@@ -12,7 +20,7 @@ var (
 	ErrInvalidArgument = errors.New("invalid argument")
 	// ErrOutOfRange indicates a numeric or enum argument is outside its permitted range.
 	// Errors wrapping ErrOutOfRange also match ErrInvalidArgument.
-	ErrOutOfRange = errors.New("argument out of range")
+	ErrOutOfRange error = &sentinelError{msg: "argument out of range", parent: ErrInvalidArgument}
 	// ErrInvalidOperation indicates an operation cannot be completed in the current state or configuration.
 	ErrInvalidOperation = errors.New("invalid operation")
 	// ErrFormat indicates input text could not be parsed in the expected format.
