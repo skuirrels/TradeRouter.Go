@@ -2,6 +2,7 @@ package traderouter
 
 import (
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -112,18 +113,18 @@ func (g *MaritimeGraph) GetCoordinate(nodeID int) (Coordinate, error) {
 	return g.nodeCoords[nodeID], nil
 }
 
-// GetEdges returns the outgoing edges for nodeID.
+// GetEdges returns a copy of the outgoing edges for nodeID.
 func (g *MaritimeGraph) GetEdges(nodeID int) ([]GraphEdge, error) {
 	if uint(nodeID) >= uint(len(g.nodeCoords)) {
 		return nil, rangeErrorf("nodeID", "node ID must be between 0 and %d: %d", len(g.nodeCoords)-1, nodeID)
 	}
 	if g.edges != nil && g.edgeOffsets != nil {
-		return g.edges[g.edgeOffsets[nodeID]:g.edgeOffsets[nodeID+1]], nil
+		return slices.Clone(g.edges[g.edgeOffsets[nodeID]:g.edgeOffsets[nodeID+1]]), nil
 	}
-	return g.adjacency[nodeID], nil
+	return slices.Clone(g.adjacency[nodeID]), nil
 }
 
-// GetIncomingEdges returns incoming edges for nodeID. Each returned TargetNodeID is the predecessor node.
+// GetIncomingEdges returns a copy of the incoming edges for nodeID. Each returned TargetNodeID is the predecessor node.
 func (g *MaritimeGraph) GetIncomingEdges(nodeID int) ([]GraphEdge, error) {
 	if uint(nodeID) >= uint(len(g.nodeCoords)) {
 		return nil, rangeErrorf("nodeID", "node ID must be between 0 and %d: %d", len(g.nodeCoords)-1, nodeID)
@@ -131,7 +132,7 @@ func (g *MaritimeGraph) GetIncomingEdges(nodeID int) ([]GraphEdge, error) {
 	if g.incomingEdges == nil || g.incomingEdgeOffsets == nil {
 		return nil, opErrorf("graph index has not been built; call BuildIndex() first")
 	}
-	return g.incomingEdges[g.incomingEdgeOffsets[nodeID]:g.incomingEdgeOffsets[nodeID+1]], nil
+	return slices.Clone(g.incomingEdges[g.incomingEdgeOffsets[nodeID]:g.incomingEdgeOffsets[nodeID+1]]), nil
 }
 
 // GetPassage returns the passage or owner label for edge (u, v), or empty string if none.

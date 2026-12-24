@@ -339,7 +339,7 @@ func LoadPortDatabase() (*PortDatabase, error) {
 			Coordinate:   Coordinate{Longitude: rp.X, Latitude: rp.Y},
 		}
 	}
-	return NewPortDatabase(ports)
+	return newPortDatabaseOwning(ports)
 }
 
 type supplementEntry struct {
@@ -575,7 +575,7 @@ func LoadUnLocodes() (*UnLocodeDatabase, error) {
 		})
 		s.skipComma()
 	}
-	return NewUnLocodeDatabase(entries), nil
+	return newUnLocodeDatabaseOwning(entries), nil
 }
 
 // LoadSeaAreaCatalogue loads sea-areas.json containing the 43 Natural Earth marine area entries.

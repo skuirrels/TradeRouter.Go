@@ -3,6 +3,7 @@ package traderouter
 import (
 	"context"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -37,15 +38,10 @@ type Engine interface {
 type RouterEngine struct {
 	maritimeDistanceSource string
 
-	graphOnce sync.Once
-	graphVal  *MaritimeGraph
-	graphErr  error
-	graphFn   func() (*MaritimeGraph, error)
-
-	portsOnce sync.Once
-	portsVal  *PortDatabase
-	portsErr  error
-	portsFn   func() (*PortDatabase, error)
+	// graph and ports run a caller-supplied factory once. A factory that panics panics again with
+	// the same value on every later call.
+	graph func() (*MaritimeGraph, error)
+	ports func() (*PortDatabase, error)
 
 	unLocodesOnce sync.Once
 	unLocodesVal  *UnLocodeDatabase
@@ -93,10 +89,11 @@ func NewEngine(graph *MaritimeGraph, ports *PortDatabase) (*RouterEngine, error)
 	if !graph.IsReadOnly() {
 		return nil, argErrorf("The custom graph must be finalized with BuildIndex() before it is used by an engine.")
 	}
-	e := newRouterEngine(nil, nil, "custom_graph")
-	e.graphOnce.Do(func() { e.graphVal = graph })
-	e.portsOnce.Do(func() { e.portsVal = ports })
-	return e, nil
+	return newRouterEngine(
+		func() (*MaritimeGraph, error) { return graph, nil },
+		func() (*PortDatabase, error) { return ports, nil },
+		"custom_graph",
+	), nil
 }
 
 // NewLazyEngine constructs a RouterEngine whose custom graph and port database are built once on first use.
@@ -120,55 +117,50 @@ func newRouterEngine(
 ) *RouterEngine {
 	return &RouterEngine{
 		maritimeDistanceSource: distanceSource,
-		graphFn:                graphFactory,
-		portsFn:                portsFactory,
+		graph:                  sync.OnceValues(func() (*MaritimeGraph, error) { return buildGraph(graphFactory) }),
+		ports:                  sync.OnceValues(func() (*PortDatabase, error) { return buildPorts(portsFactory) }),
 	}
+}
+
+func buildGraph(factory func() (*MaritimeGraph, error)) (*MaritimeGraph, error) {
+	g, err := factory()
+	if err != nil {
+		return nil, err
+	}
+	if g == nil {
+		return nil, opErrorf("The graph factory returned nil.")
+	}
+	if !g.IsReadOnly() {
+		return nil, opErrorf("The graph factory must return a graph finalized with BuildIndex().")
+	}
+	return g, nil
+}
+
+func buildPorts(factory func() (*PortDatabase, error)) (*PortDatabase, error) {
+	p, err := factory()
+	if err != nil {
+		return nil, err
+	}
+	if p == nil {
+		return nil, opErrorf("The port factory returned null.")
+	}
+	return p, nil
 }
 
 // Graph returns the lazily loaded maritime navigation graph.
 func (e *RouterEngine) Graph() (*MaritimeGraph, error) {
-	e.graphOnce.Do(func() {
-		if e.graphFn == nil {
-			e.graphErr = opErrorf("The graph factory returned nil.")
-			return
-		}
-		g, err := e.graphFn()
-		if err != nil {
-			e.graphErr = err
-			return
-		}
-		if g == nil {
-			e.graphErr = opErrorf("The graph factory returned nil.")
-			return
-		}
-		if !g.IsReadOnly() {
-			e.graphErr = opErrorf("The graph factory must return a graph finalized with BuildIndex().")
-			return
-		}
-		e.graphVal = g
-	})
-	return e.graphVal, e.graphErr
+	if e.graph == nil {
+		return nil, opErrorf("The graph factory returned nil.")
+	}
+	return e.graph()
 }
 
 // Ports returns the lazily loaded port database.
 func (e *RouterEngine) Ports() (*PortDatabase, error) {
-	e.portsOnce.Do(func() {
-		if e.portsFn == nil {
-			e.portsErr = opErrorf("The port factory returned nil.")
-			return
-		}
-		p, err := e.portsFn()
-		if err != nil {
-			e.portsErr = err
-			return
-		}
-		if p == nil {
-			e.portsErr = opErrorf("The port factory returned null.")
-			return
-		}
-		e.portsVal = p
-	})
-	return e.portsVal, e.portsErr
+	if e.ports == nil {
+		return nil, opErrorf("The port factory returned nil.")
+	}
+	return e.ports()
 }
 
 // UnLocodes returns the lazily loaded UN/LOCODE database.
@@ -253,8 +245,8 @@ func (e *RouterEngine) CalculateRouteByCode(originPortCode, destPortCode string,
 	if err != nil {
 		return nil, err
 	}
-	feature.Properties.PortOrigin = originPort
-	feature.Properties.PortDest = destPort
+	feature.Properties.PortOrigin = originPort.clone()
+	feature.Properties.PortDest = destPort.clone()
 	return feature, nil
 }
 
@@ -267,7 +259,7 @@ func (e *RouterEngine) getPortByCodeOrAlias(portCode string) (*Port, error) {
 	if err != nil {
 		return nil, err
 	}
-	port, err := e.selectPortRecord(trimmed, unLocodes.GetByCode(trimmed))
+	port, err := e.selectPortRecord(trimmed, unLocodes.lookup(trimmed))
 	if err != nil || port != nil {
 		return port, err
 	}
@@ -279,15 +271,16 @@ func (e *RouterEngine) getPortByCodeOrAlias(portCode string) (*Port, error) {
 	if !ok {
 		return nil, nil
 	}
-	return e.selectPortRecord(alias, unLocodes.GetByCode(alias))
+	return e.selectPortRecord(alias, unLocodes.lookup(alias))
 }
 
+// selectPortRecord returns the live database record; clone it before it reaches a caller.
 func (e *RouterEngine) selectPortRecord(code string, unLocode *UnLocode) (*Port, error) {
 	ports, err := e.Ports()
 	if err != nil {
 		return nil, err
 	}
-	candidates, err := ports.GetByCodeCandidates(code)
+	candidates, err := ports.candidates(code)
 	if err != nil {
 		return nil, err
 	}
@@ -298,7 +291,7 @@ func (e *RouterEngine) selectPortRecord(code string, unLocode *UnLocode) (*Port,
 		return candidates[0], nil
 	}
 	if unLocode != nil && unLocode.Coordinate != nil {
-		return ports.GetByCodeNear(code, *unLocode.Coordinate)
+		return ports.candidateNear(code, *unLocode.Coordinate)
 	}
 	var spread float64
 	for _, a := range candidates {
@@ -322,11 +315,6 @@ func (e *RouterEngine) selectPortRecord(code string, unLocode *UnLocode) (*Port,
 }
 
 var emptyRestrictions = map[string]struct{}{}
-
-var (
-	strMaritimeNetwork = "maritime_network"
-	strAssumedSpeed    = "assumed_speed"
-)
 
 // CalculateRoutes computes one or more maritime routes between origin and destination.
 // Multiple features are returned when area-based port matrices match multiple ports.
@@ -515,22 +503,26 @@ func (e *RouterEngine) CalculateRoutes(origin, destination Coordinate, opts *Opt
 
 		var portOrigin, portDest *Port
 		if effOpts.IncludePorts {
-			portOrigin = pair.Origin
-			portDest = pair.Dest
+			portOrigin = pair.Origin.clone()
+			portDest = pair.Dest.clone()
 		}
 
 		warning := describeNetworkAccess("", originAccessKm, "", destAccessKm,
 			effOpts.NetworkAccessWarningKm, singleNode, effOpts.AppendOriginDestination)
 
+		// One allocation per route: callers may write through these pointers.
+		provenance := &struct{ distanceBasis, distanceSource, durationBasis, geometryBasis string }{
+			"maritime_network", e.maritimeDistanceSource, "assumed_speed", "maritime_network",
+		}
 		props := RouteProperties{
 			Length:                  totalLength,
 			Units:                   unitStr,
 			DurationHours:           duration,
-			DistanceBasis:           &strMaritimeNetwork,
-			DistanceSource:          &e.maritimeDistanceSource,
+			DistanceBasis:           &provenance.distanceBasis,
+			DistanceSource:          &provenance.distanceSource,
 			DistanceWarning:         warning,
-			DurationBasis:           &strAssumedSpeed,
-			GeometryBasis:           &strMaritimeNetwork,
+			DurationBasis:           &provenance.durationBasis,
+			GeometryBasis:           &provenance.geometryBasis,
 			PortOrigin:              portOrigin,
 			PortDest:                portDest,
 			TraversedPassages:       passagesPtr,
@@ -553,6 +545,7 @@ func (e *RouterEngine) CalculateMovement(req *MovementRequest) (*MovementResult,
 	if req == nil {
 		return nil, argErrorf("movement request cannot be nil")
 	}
+	req = withNormalizedCodes(req)
 	if err := validateMovementRequest(req); err != nil {
 		return nil, err
 	}
@@ -580,6 +573,7 @@ func (e *RouterEngine) CalculateMovementContext(ctx context.Context, req *Moveme
 	if req == nil {
 		return nil, argErrorf("movement request cannot be nil")
 	}
+	req = withNormalizedCodes(req)
 	if err := validateMovementRequest(req); err != nil {
 		return nil, err
 	}
@@ -591,11 +585,46 @@ type resolvedEntry struct {
 	warning string
 }
 
+// withPortCopy detaches the entry from the port database and from other uses of the same code.
+func (r resolvedEntry) withPortCopy() resolvedEntry {
+	r.loc.Port = r.loc.Port.clone()
+	return r
+}
+
+// withNormalizedCodes returns req with every location code trimmed and upper-cased, as the
+// Location constructors do, so struct literals match overrides and lookups. The caller's request
+// and legs are not modified; req itself is returned when nothing changes.
+func withNormalizedCodes(req *MovementRequest) *MovementRequest {
+	normalized := req
+	for i, leg := range req.Legs {
+		if leg == nil {
+			continue
+		}
+		from, to := normalizeCode(leg.From.Code), normalizeCode(leg.To.Code)
+		if from == leg.From.Code && to == leg.To.Code {
+			continue
+		}
+		if normalized == req {
+			c := *req
+			c.Legs = slices.Clone(req.Legs)
+			normalized = &c
+		}
+		l := leg.clone()
+		l.From.Code, l.To.Code = from, to
+		normalized.Legs[i] = l
+	}
+	return normalized
+}
+
+func normalizeCode(code string) string {
+	return strings.ToUpper(strings.TrimSpace(code))
+}
+
 type resolveCacheKey struct {
-	code      string
-	hasCoord  bool
-	coord     Coordinate
-	name      string
+	code     string
+	hasCoord bool
+	coord    Coordinate
+	name     string
 }
 
 func (e *RouterEngine) calculateMovementCore(
@@ -671,10 +700,10 @@ func (e *RouterEngine) calculateMovementCore(
 		}
 
 		var (
-			feature        *Feature
-			railSnapKnown  bool
-			railAccessKm   float64
-			railEgressKm   float64
+			feature       *Feature
+			railSnapKnown bool
+			railAccessKm  float64
+			railEgressKm  float64
 		)
 		switch leg.Mode {
 		case ModeSea:
@@ -1009,10 +1038,10 @@ func (e *RouterEngine) calculateSeaLeg(seq int, leg *MovementLeg, from, to Resol
 			seq, leg.String(), from.Label(), to.Label())
 	}
 	if feature.Properties.PortOrigin == nil {
-		feature.Properties.PortOrigin = from.Port
+		feature.Properties.PortOrigin = from.Port.clone()
 	}
 	if feature.Properties.PortDest == nil {
-		feature.Properties.PortDest = to.Port
+		feature.Properties.PortDest = to.Port.clone()
 	}
 	feature.Properties.DistanceWarning = describeNetworkAccess(
 		from.Label(), feature.Properties.originNetworkAccessKm,
@@ -1101,8 +1130,8 @@ func calculateStraightLeg(
 			DistanceSource: ptr("built_in"),
 			DurationBasis:  ptr("assumed_speed"),
 			GeometryBasis:  ptr("great_circle"),
-			PortOrigin:     from.Port,
-			PortDest:       to.Port,
+			PortOrigin:     from.Port.clone(),
+			PortDest:       to.Port.clone(),
 		},
 	}, nil
 }
@@ -1263,8 +1292,8 @@ func createRailNetworkFeature(
 			GeometryBasis:      ptr("rail_network"),
 			Railroads:          &railroads,
 			RailInterchanges:   &interchanges,
-			PortOrigin:         from.Port,
-			PortDest:           to.Port,
+			PortOrigin:         from.Port.clone(),
+			PortDest:           to.Port.clone(),
 		},
 	}, nil
 }
@@ -1315,8 +1344,8 @@ func createSuppliedRailLeg(
 			DistanceSource:     ptr(route.Source),
 			DurationBasis:      ptr(durationBasis),
 			GeometryBasis:      ptr(geomBasis),
-			PortOrigin:         from.Port,
-			PortDest:           to.Port,
+			PortOrigin:         from.Port.clone(),
+			PortDest:           to.Port.clone(),
 		},
 	}, nil
 }
@@ -1532,8 +1561,8 @@ func createRoadLegFeature(
 		DistanceSource:     ptr(distanceSource),
 		DurationBasis:      ptr(durBasis),
 		GeometryBasis:      ptr(geomBasis),
-		PortOrigin:         from.Port,
-		PortDest:           to.Port,
+		PortOrigin:         from.Port.clone(),
+		PortDest:           to.Port.clone(),
 	}
 	if profile != "" {
 		props.RoutingProfile = ptr(profile)
@@ -1651,7 +1680,7 @@ func (e *RouterEngine) resolveLocation(
 		key.coord = *loc.Coordinate
 	}
 	if cached, ok := cache[key]; ok {
-		return cached, nil
+		return cached.withPortCopy(), nil
 	}
 	res, err := e.resolveUncached(loc, req, seaPortCodes, coordOverrides, addFuncs)
 	if err != nil {
@@ -1661,7 +1690,7 @@ func (e *RouterEngine) resolveLocation(
 		return resolvedEntry{}, err
 	}
 	cache[key] = res
-	return res, nil
+	return res.withPortCopy(), nil
 }
 
 func isPlaceholderCoord(c Coordinate) bool {
@@ -1702,7 +1731,7 @@ func (e *RouterEngine) atGivenCoordinate(code, name string, coord Coordinate) (R
 			return ResolvedLocation{}, err
 		}
 		if err := coord.Validate(); err == nil {
-			knownPort, err = ports.GetByCodeNear(code, coord)
+			knownPort, err = ports.candidateNear(code, coord)
 			if err != nil {
 				return ResolvedLocation{}, err
 			}
@@ -1711,7 +1740,7 @@ func (e *RouterEngine) atGivenCoordinate(code, name string, coord Coordinate) (R
 		if err != nil {
 			return ResolvedLocation{}, err
 		}
-		knownLoc = unLocodes.GetByCode(code)
+		knownLoc = unLocodes.lookup(code)
 	}
 	resolvedName := name
 	if resolvedName == "" && knownLoc != nil {
@@ -1879,7 +1908,9 @@ func (e *RouterEngine) Locate(code string) (ResolvedLocation, error) {
 	if trimmed == "" {
 		return ResolvedLocation{}, argErrorf("code cannot be blank")
 	}
-	return e.resolveCode(strings.ToUpper(trimmed), nil, false, false)
+	loc, err := e.resolveCode(strings.ToUpper(trimmed), nil, false, false)
+	loc.Port = loc.Port.clone()
+	return loc, err
 }
 
 func (e *RouterEngine) resolveCode(code string, resolver LocationResolver, declaredSeaPort, usedAsSeaPort bool) (ResolvedLocation, error) {
@@ -1887,7 +1918,7 @@ func (e *RouterEngine) resolveCode(code string, resolver LocationResolver, decla
 	if err != nil {
 		return ResolvedLocation{}, err
 	}
-	unLocode := unLocodes.GetByCode(code)
+	unLocode := unLocodes.lookup(code)
 	port, err := e.selectPortRecord(code, unLocode)
 	if err != nil {
 		return ResolvedLocation{}, err

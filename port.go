@@ -23,22 +23,38 @@ func (p *Port) IsTerminal() bool {
 	return p != nil && p.TerminalFlag >= 1.0
 }
 
-// WithShare returns a shallow copy of p with Share set to share.
+// WithShare returns an independent copy of p with Share set to share.
 func (p *Port) WithShare(share float64) *Port {
-	s := share
-	to := p.ToCountries
-	if to == nil {
-		to = []string{}
+	c := p.clone()
+	if c.ToCountries == nil {
+		c.ToCountries = []string{}
 	}
-	return &Port{
-		PortCode:     p.PortCode,
-		Name:         p.Name,
-		Country:      p.Country,
-		TerminalFlag: p.TerminalFlag,
-		ToCountries:  to,
-		Coordinate:   p.Coordinate,
-		Share:        &s,
+	c.Share = &share
+	return c
+}
+
+// clone returns a copy of p that shares no mutable state with it, or nil when p is nil.
+func (p *Port) clone() *Port {
+	if p == nil {
+		return nil
 	}
+	c := *p
+	if p.ToCountries != nil {
+		c.ToCountries = append(make([]string, 0, len(p.ToCountries)), p.ToCountries...)
+	}
+	c.Share = copyFloatPtr(p.Share)
+	return &c
+}
+
+func clonePorts(ports []*Port) []*Port {
+	if ports == nil {
+		return nil
+	}
+	out := make([]*Port, len(ports))
+	for i, p := range ports {
+		out[i] = p.clone()
+	}
+	return out
 }
 
 type portWire struct {

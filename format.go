@@ -19,8 +19,9 @@ func roundAwayFromZero(v float64, decimals int) float64 {
 	return math.Round(v*scale)/scale + 0.0
 }
 
-// formatNumberCommas formats v with fixed decimals using invariant ASCII digits,
-// half-away-from-zero rounding, and ',' thousands grouping (matching .NET :N0, :N1).
+// formatNumberCommas formats v with fixed decimals using invariant ASCII digits and ','
+// thousands grouping, matching .NET :N0 and :N1. Like .NET, it rounds the exact binary value and
+// sends exact ties to the even digit, so 12.5 becomes "12".
 func formatNumberCommas(v float64, decimals int) string {
 	if math.IsNaN(v) {
 		return "NaN"
@@ -31,9 +32,7 @@ func formatNumberCommas(v float64, decimals int) string {
 	if math.IsInf(v, -1) {
 		return "-Infinity"
 	}
-	rounded := roundAwayFromZero(v, decimals)
-	s := strconv.FormatFloat(rounded, 'f', decimals, 64)
-	return insertCommas(s)
+	return insertCommas(strconv.FormatFloat(v, 'f', decimals, 64))
 }
 
 // formatOptionalDecimalCommas formats v like .NET's "#,0.#" (up to 1 decimal, trailing .0 omitted).

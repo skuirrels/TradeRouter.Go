@@ -37,6 +37,19 @@ func (u *UnLocode) Country() string {
 	return u.Code
 }
 
+// clone returns a copy of u that shares no mutable state with it, or nil when u is nil.
+func (u *UnLocode) clone() *UnLocode {
+	if u == nil {
+		return nil
+	}
+	c := *u
+	if u.Coordinate != nil {
+		coord := *u.Coordinate
+		c.Coordinate = &coord
+	}
+	return &c
+}
+
 // IsSeaPort reports whether the entry carries the sea-port function.
 func (u *UnLocode) IsSeaPort() bool {
 	return u != nil && u.Functions&FuncSeaPort != 0
@@ -48,6 +61,7 @@ func (u *UnLocode) IsAirport() bool {
 }
 
 // UnLocodeDatabase provides case-insensitive lookup over UN/LOCODE entries.
+// It is immutable: entries are copied in, and GetByCode returns independent copies.
 type UnLocodeDatabase struct {
 	byCode               map[string]*UnLocode
 	countWithCoordinates int
@@ -55,6 +69,15 @@ type UnLocodeDatabase struct {
 
 // NewUnLocodeDatabase builds a lookup index over entries. Later duplicates replace earlier ones.
 func NewUnLocodeDatabase(entries []*UnLocode) *UnLocodeDatabase {
+	owned := make([]*UnLocode, len(entries))
+	for i, e := range entries {
+		owned[i] = e.clone()
+	}
+	return newUnLocodeDatabaseOwning(owned)
+}
+
+// newUnLocodeDatabaseOwning indexes entries without copying them. The caller must not retain them.
+func newUnLocodeDatabaseOwning(entries []*UnLocode) *UnLocodeDatabase {
 	byCode := make(map[string]*UnLocode, len(entries))
 	for _, e := range entries {
 		if e == nil {
@@ -85,8 +108,13 @@ func (db *UnLocodeDatabase) CountWithCoordinates() int {
 	return db.countWithCoordinates
 }
 
-// GetByCode looks up a UN/LOCODE case-insensitively, returning nil if absent.
+// GetByCode returns a copy of the entry for code (case-insensitive), or nil if absent.
 func (db *UnLocodeDatabase) GetByCode(code string) *UnLocode {
+	return db.lookup(code).clone()
+}
+
+// lookup returns the live entry for code; callers must not modify or expose it.
+func (db *UnLocodeDatabase) lookup(code string) *UnLocode {
 	trimmed := strings.TrimSpace(code)
 	if trimmed == "" {
 		return nil

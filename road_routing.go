@@ -129,39 +129,49 @@ const (
 )
 
 // DistanceDecayRoadDistanceEstimator applies coefficient * straightLineKm^exponent.
+// Estimate validates the fields and names its model from their current values.
 type DistanceDecayRoadDistanceEstimator struct {
 	Coefficient float64
 	Exponent    float64
-	model       string
 }
 
-// DefaultDistanceDecayEstimator is the shared default distance-decay estimator.
-var DefaultDistanceDecayEstimator = &DistanceDecayRoadDistanceEstimator{
-	Coefficient: DefaultDistanceDecayCoefficient,
-	Exponent:    DefaultDistanceDecayExponent,
-	model: "distance-decay-" + formatMaxDecimals(DefaultDistanceDecayCoefficient, 5) +
-		"x^" + formatMaxDecimals(DefaultDistanceDecayExponent, 5),
+// DefaultDistanceDecayEstimator is a ready-made estimator with the default constants.
+// NewMovementRequest builds its own instance, so changing this one does not alter request defaults.
+var DefaultDistanceDecayEstimator = newDefaultDistanceDecayEstimator()
+
+func newDefaultDistanceDecayEstimator() *DistanceDecayRoadDistanceEstimator {
+	return &DistanceDecayRoadDistanceEstimator{
+		Coefficient: DefaultDistanceDecayCoefficient,
+		Exponent:    DefaultDistanceDecayExponent,
+	}
 }
 
 // NewDistanceDecayRoadDistanceEstimator validates parameters and constructs an estimator.
 func NewDistanceDecayRoadDistanceEstimator(coefficient, exponent float64) (*DistanceDecayRoadDistanceEstimator, error) {
-	if math.IsNaN(coefficient) || math.IsInf(coefficient, 0) || coefficient < 1.0 {
-		return nil, rangeErrorf("coefficient", "The coefficient must be finite and at least 1.")
+	e := &DistanceDecayRoadDistanceEstimator{Coefficient: coefficient, Exponent: exponent}
+	if err := e.validate(); err != nil {
+		return nil, err
 	}
-	if math.IsNaN(exponent) || math.IsInf(exponent, 0) || exponent <= 0.0 || exponent > 1.0 {
-		return nil, rangeErrorf("exponent", "The exponent must be finite, greater than 0 and no greater than 1.")
+	return e, nil
+}
+
+func (e *DistanceDecayRoadDistanceEstimator) validate() error {
+	if math.IsNaN(e.Coefficient) || math.IsInf(e.Coefficient, 0) || e.Coefficient < 1.0 {
+		return rangeErrorf("coefficient", "The coefficient must be finite and at least 1.")
 	}
-	return &DistanceDecayRoadDistanceEstimator{
-		Coefficient: coefficient,
-		Exponent:    exponent,
-		model:       "distance-decay-" + formatMaxDecimals(coefficient, 5) + "x^" + formatMaxDecimals(exponent, 5),
-	}, nil
+	if math.IsNaN(e.Exponent) || math.IsInf(e.Exponent, 0) || e.Exponent <= 0.0 || e.Exponent > 1.0 {
+		return rangeErrorf("exponent", "The exponent must be finite, greater than 0 and no greater than 1.")
+	}
+	return nil
 }
 
 // Estimate computes the distance-decay circuity estimate for req.
 func (e *DistanceDecayRoadDistanceEstimator) Estimate(req *RoadDistanceEstimateRequest) (*RoadDistanceEstimate, error) {
 	if req == nil {
 		return nil, argErrorf("estimate request cannot be nil")
+	}
+	if err := e.validate(); err != nil {
+		return nil, err
 	}
 	d := req.StraightLineDistanceKm
 	if math.IsNaN(d) || math.IsInf(d, 0) || d < 0.0 {
@@ -176,32 +186,36 @@ func (e *DistanceDecayRoadDistanceEstimator) Estimate(req *RoadDistanceEstimateR
 	}
 	return &RoadDistanceEstimate{
 		DistanceKm: modelled,
-		Model:      e.model,
+		Model:      "distance-decay-" + formatMaxDecimals(e.Coefficient, 5) + "x^" + formatMaxDecimals(e.Exponent, 5),
 		Warning:    "Estimated with a distance-decay circuity model because no road-network route was available.",
 	}, nil
 }
 
 // CircuityRoadDistanceEstimator multiplies great-circle distance by a constant Factor.
+// Estimate validates Factor and names its model from the current value.
 type CircuityRoadDistanceEstimator struct {
 	Factor float64
-	model  string
 }
 
 // DefaultCircuityEstimator is the shared default constant-circuity estimator (1.3x).
 var DefaultCircuityEstimator = &CircuityRoadDistanceEstimator{
 	Factor: DefaultCircuityFactor,
-	model:  "circuity-" + formatMaxDecimals(DefaultCircuityFactor, 3),
 }
 
 // NewCircuityRoadDistanceEstimator validates factor and constructs a CircuityRoadDistanceEstimator.
 func NewCircuityRoadDistanceEstimator(factor float64) (*CircuityRoadDistanceEstimator, error) {
-	if math.IsNaN(factor) || math.IsInf(factor, 0) || factor < 1.0 {
-		return nil, rangeErrorf("factor", "The road circuity factor must be finite and at least 1.")
+	e := &CircuityRoadDistanceEstimator{Factor: factor}
+	if err := e.validate(); err != nil {
+		return nil, err
 	}
-	return &CircuityRoadDistanceEstimator{
-		Factor: factor,
-		model:  "circuity-" + formatMaxDecimals(factor, 3),
-	}, nil
+	return e, nil
+}
+
+func (e *CircuityRoadDistanceEstimator) validate() error {
+	if math.IsNaN(e.Factor) || math.IsInf(e.Factor, 0) || e.Factor < 1.0 {
+		return rangeErrorf("factor", "The road circuity factor must be finite and at least 1.")
+	}
+	return nil
 }
 
 // Estimate computes the constant-circuity estimate for req.
@@ -209,13 +223,16 @@ func (e *CircuityRoadDistanceEstimator) Estimate(req *RoadDistanceEstimateReques
 	if req == nil {
 		return nil, argErrorf("estimate request cannot be nil")
 	}
+	if err := e.validate(); err != nil {
+		return nil, err
+	}
 	d := req.StraightLineDistanceKm
 	if math.IsNaN(d) || math.IsInf(d, 0) || d < 0.0 {
 		return nil, rangeErrorf("StraightLineDistanceKm", "Straight-line distance must be finite and non-negative.")
 	}
 	return &RoadDistanceEstimate{
 		DistanceKm: d * e.Factor,
-		Model:      e.model,
+		Model:      "circuity-" + formatMaxDecimals(e.Factor, 3),
 		Warning:    "Estimated from great-circle distance because no road-network route was available.",
 	}, nil
 }

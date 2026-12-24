@@ -84,6 +84,7 @@ type PortPair struct {
 }
 
 // PortDatabase holds world maritime ports indexed by code and a spherical 3D KD-tree.
+// It is immutable: ports are copied in, and every exported lookup returns independent copies.
 type PortDatabase struct {
 	ports       []*Port
 	portsByCode map[string][]*Port
@@ -92,6 +93,11 @@ type PortDatabase struct {
 
 // NewPortDatabase validates ports and builds the spatial and code indices.
 func NewPortDatabase(ports []*Port) (*PortDatabase, error) {
+	return newPortDatabaseOwning(clonePorts(ports))
+}
+
+// newPortDatabaseOwning indexes ports without copying them. The caller must not retain them.
+func newPortDatabaseOwning(ports []*Port) (*PortDatabase, error) {
 	list := make([]*Port, len(ports))
 	byCode := make(map[string][]*Port, len(ports))
 	treeItems := make([]KDItem[*Port], len(ports))
@@ -133,15 +139,19 @@ func (db *PortDatabase) Count() int {
 	return len(db.ports)
 }
 
-// All returns a copy of all port records in load order.
+// All returns copies of all port records in load order.
 func (db *PortDatabase) All() []*Port {
-	out := make([]*Port, len(db.ports))
-	copy(out, db.ports)
-	return out
+	return clonePorts(db.ports)
 }
 
-// GetByCodeCandidates returns all port records matching portCode (case-insensitive).
+// GetByCodeCandidates returns copies of all port records matching portCode (case-insensitive).
 func (db *PortDatabase) GetByCodeCandidates(portCode string) ([]*Port, error) {
+	candidates, err := db.candidates(portCode)
+	return clonePorts(candidates), err
+}
+
+// candidates returns the live records for portCode; callers must not modify or expose them.
+func (db *PortDatabase) candidates(portCode string) ([]*Port, error) {
 	if strings.TrimSpace(portCode) == "" {
 		return nil, argErrorf("portCode cannot be blank")
 	}
@@ -151,7 +161,7 @@ func (db *PortDatabase) GetByCodeCandidates(portCode string) ([]*Port, error) {
 
 // GetByCode returns the unique port matching portCode, nil if absent, or an error if ambiguous.
 func (db *PortDatabase) GetByCode(portCode string) (*Port, error) {
-	candidates, err := db.GetByCodeCandidates(portCode)
+	candidates, err := db.candidates(portCode)
 	if err != nil {
 		return nil, err
 	}
@@ -159,7 +169,7 @@ func (db *PortDatabase) GetByCode(portCode string) (*Port, error) {
 	case 0:
 		return nil, nil
 	case 1:
-		return candidates[0], nil
+		return candidates[0].clone(), nil
 	default:
 		return nil, opErrorf(
 			"Port code '%s' is ambiguous (%d records). Use GetByCodeNear(code, near) to select the geographically nearest record.",
@@ -169,10 +179,16 @@ func (db *PortDatabase) GetByCode(portCode string) (*Port, error) {
 
 // GetByCodeNear returns the port record for portCode closest to near, or nil if absent.
 func (db *PortDatabase) GetByCodeNear(portCode string, near Coordinate) (*Port, error) {
+	port, err := db.candidateNear(portCode, near)
+	return port.clone(), err
+}
+
+// candidateNear is GetByCodeNear returning the live record; callers must not modify or expose it.
+func (db *PortDatabase) candidateNear(portCode string, near Coordinate) (*Port, error) {
 	if err := near.Validate(); err != nil {
 		return nil, err
 	}
-	candidates, err := db.GetByCodeCandidates(portCode)
+	candidates, err := db.candidates(portCode)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +210,7 @@ func (db *PortDatabase) FindNearestPort(coord Coordinate) (*Port, error) {
 	if err != nil || !ok {
 		return nil, err
 	}
-	return item.Value, nil
+	return item.Value.clone(), nil
 }
 
 // QueryClosestPort returns the closest port matching the supplied terminal and country filters.
@@ -228,7 +244,7 @@ func (db *PortDatabase) QueryClosestPort(
 
 	px, py, pz := toUnitVectorUnchecked(point)
 
-	// Single-pass zero-allocation fast path when strict filtering is requested.
+	// Single-pass fast path when strict filtering is requested.
 	if strict {
 		var best *Port
 		bestDistSq := math.Inf(1)
@@ -251,7 +267,7 @@ func (db *PortDatabase) QueryClosestPort(
 				best = p
 			}
 		}
-		return best, nil
+		return best.clone(), nil
 	}
 
 	// Non-strict path drops only individual filters that match zero remaining candidates.
@@ -305,7 +321,7 @@ func (db *PortDatabase) QueryClosestPort(
 			best = p
 		}
 	}
-	return best, nil
+	return best.clone(), nil
 }
 
 // GetPreferredPorts returns preferred ports for the smallest area containing point,
@@ -360,7 +376,7 @@ func (db *PortDatabase) GetPreferredPorts(
 	result := make([]*Port, 0, len(smallest.preferredPorts))
 	for _, pref := range smallest.preferredPorts {
 		normShare := pref.Share / divisor
-		existing, err := db.GetByCodeNear(pref.PortID, point)
+		existing, err := db.candidateNear(pref.PortID, point)
 		if err != nil {
 			return nil, err
 		}
