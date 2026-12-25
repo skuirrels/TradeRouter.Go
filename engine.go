@@ -545,7 +545,7 @@ func (e *RouterEngine) CalculateMovement(req *MovementRequest) (*MovementResult,
 	if req == nil {
 		return nil, argErrorf("movement request cannot be nil")
 	}
-	req = withNormalizedCodes(req)
+	req = withTrimmedCodes(req)
 	if err := validateMovementRequest(req); err != nil {
 		return nil, err
 	}
@@ -573,7 +573,7 @@ func (e *RouterEngine) CalculateMovementContext(ctx context.Context, req *Moveme
 	if req == nil {
 		return nil, argErrorf("movement request cannot be nil")
 	}
-	req = withNormalizedCodes(req)
+	req = withTrimmedCodes(req)
 	if err := validateMovementRequest(req); err != nil {
 		return nil, err
 	}
@@ -591,33 +591,37 @@ func (r resolvedEntry) withPortCopy() resolvedEntry {
 	return r
 }
 
-// withNormalizedCodes returns req with every location code trimmed and upper-cased, as the
-// Location constructors do, so struct literals match overrides and lookups. The caller's request
-// and legs are not modified; req itself is returned when nothing changes.
-func withNormalizedCodes(req *MovementRequest) *MovementRequest {
-	normalized := req
+// withTrimmedCodes returns req with surrounding whitespace removed from every location code, so
+// struct literals match overrides and lookups. Case is kept because lookups already ignore it and a
+// caller's LocationResolver may not. A whitespace-only code is kept so that it is still rejected.
+// The caller's request and legs are not modified; req itself is returned when nothing changes.
+func withTrimmedCodes(req *MovementRequest) *MovementRequest {
+	trimmed := req
 	for i, leg := range req.Legs {
 		if leg == nil {
 			continue
 		}
-		from, to := normalizeCode(leg.From.Code), normalizeCode(leg.To.Code)
+		from, to := trimCode(leg.From.Code), trimCode(leg.To.Code)
 		if from == leg.From.Code && to == leg.To.Code {
 			continue
 		}
-		if normalized == req {
+		if trimmed == req {
 			c := *req
 			c.Legs = slices.Clone(req.Legs)
-			normalized = &c
+			trimmed = &c
 		}
 		l := leg.clone()
 		l.From.Code, l.To.Code = from, to
-		normalized.Legs[i] = l
+		trimmed.Legs[i] = l
 	}
-	return normalized
+	return trimmed
 }
 
-func normalizeCode(code string) string {
-	return strings.ToUpper(strings.TrimSpace(code))
+func trimCode(code string) string {
+	if t := strings.TrimSpace(code); t != "" {
+		return t
+	}
+	return code
 }
 
 type resolveCacheKey struct {

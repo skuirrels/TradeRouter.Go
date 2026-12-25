@@ -135,15 +135,23 @@ type DistanceDecayRoadDistanceEstimator struct {
 	Exponent    float64
 }
 
-// DefaultDistanceDecayEstimator is a ready-made estimator with the default constants.
-// NewMovementRequest builds its own instance, so changing this one does not alter request defaults.
-var DefaultDistanceDecayEstimator = newDefaultDistanceDecayEstimator()
+// DefaultDistanceDecayEstimator is the default road-distance estimator for new movement requests.
+// NewMovementRequest copies its current value, so later changes do not affect existing requests and
+// changing one request's estimator does not affect others. Set it before using the package
+// concurrently.
+var DefaultDistanceDecayEstimator = &DistanceDecayRoadDistanceEstimator{
+	Coefficient: DefaultDistanceDecayCoefficient,
+	Exponent:    DefaultDistanceDecayExponent,
+}
 
-func newDefaultDistanceDecayEstimator() *DistanceDecayRoadDistanceEstimator {
-	return &DistanceDecayRoadDistanceEstimator{
-		Coefficient: DefaultDistanceDecayCoefficient,
-		Exponent:    DefaultDistanceDecayExponent,
+// defaultRoadDistanceEstimator returns a copy of DefaultDistanceDecayEstimator, or nil when a caller
+// has cleared it, which request validation then rejects.
+func defaultRoadDistanceEstimator() RoadDistanceEstimator {
+	if DefaultDistanceDecayEstimator == nil {
+		return nil
 	}
+	e := *DefaultDistanceDecayEstimator
+	return &e
 }
 
 // NewDistanceDecayRoadDistanceEstimator validates parameters and constructs an estimator.

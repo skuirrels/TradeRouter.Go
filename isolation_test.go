@@ -4,6 +4,7 @@ import (
 	"math"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -231,14 +232,39 @@ func TestIsolation_PlanLegsAreCopies(t *testing.T) {
 	}
 }
 
-func TestIsolation_ChangingTheDefaultEstimatorDoesNotChangeRequestDefaults(t *testing.T) {
+func TestIsolation_RequestsDoNotShareTheDefaultEstimator(t *testing.T) {
 	old := *DefaultDistanceDecayEstimator
 	defer func() { *DefaultDistanceDecayEstimator = old }()
-	DefaultDistanceDecayEstimator.Coefficient = 9
-	got := NewMovementRequest().RoadDistanceEstimator.(*DistanceDecayRoadDistanceEstimator)
-	if got.Coefficient != DefaultDistanceDecayCoefficient {
-		t.Fatalf("request coefficient = %v", got.Coefficient)
+	coefficient := func(r *MovementRequest) *float64 {
+		return &r.RoadDistanceEstimator.(*DistanceDecayRoadDistanceEstimator).Coefficient
 	}
+	first, second := NewMovementRequest(), NewMovementRequest()
+	*coefficient(first) = 9
+	DefaultDistanceDecayEstimator.Coefficient = 8
+	if got := *coefficient(second); got != DefaultDistanceDecayCoefficient {
+		t.Fatalf("an existing request's coefficient changed to %v", got)
+	}
+}
+
+func TestMovement_AReplacedDefaultEstimatorAppliesToNewMovements(t *testing.T) {
+	old := DefaultDistanceDecayEstimator
+	defer func() { DefaultDistanceDecayEstimator = old }()
+	run := func() (*MovementResult, error) {
+		return CalculateMovementText("GBLGW to GBFXT Road", nil, nil, nil, nil, nil)
+	}
+
+	DefaultDistanceDecayEstimator = &DistanceDecayRoadDistanceEstimator{Coefficient: 3, Exponent: 1}
+	res, err := run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := *res.Legs[0].Feature.Properties.DistanceSource; got != "distance-decay-3x^1" {
+		t.Errorf("distance source = %s", got)
+	}
+
+	DefaultDistanceDecayEstimator = nil
+	_, err = run()
+	assertErrIs(t, err, ErrInvalidArgument, "estimator cannot be null")
 }
 
 func TestEstimators_LiteralsWorkAndTheModelNamesTheCurrentValues(t *testing.T) {
@@ -292,10 +318,9 @@ func TestLazyEngine_AFactoryPanicIsRepeatedNotSwallowed(t *testing.T) {
 	}
 }
 
-func TestMovement_LiteralCodesAreTrimmedAndUpperCased(t *testing.T) {
+func TestMovement_PaddedLiteralCodesMatchOverrides(t *testing.T) {
 	override := Coordinate{Longitude: 121.8, Latitude: 31.3}
-	run := func(code string) *MovementResult {
-		t.Helper()
+	for _, code := range []string{"CNSHA", " CNSHA ", "cnsha", "\tcnSha\n"} {
 		leg := &MovementLeg{From: Location{Code: code}, To: Location{Code: "NLRTM"}, Mode: ModeSea}
 		req := NewMovementRequest(leg)
 		req.Coordinates["CNSHA"] = override
@@ -307,20 +332,39 @@ func TestMovement_LiteralCodesAreTrimmedAndUpperCased(t *testing.T) {
 		if leg.From.Code != code || req.Legs[0] != leg {
 			t.Fatalf("%q: the caller's request was modified", code)
 		}
-		return res
-	}
-	want, err := run("CNSHA").ToJSON(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, code := range []string{" CNSHA ", "cnsha", "\tcnSha\n"} {
-		res := run(code)
-		if res.Legs[0].From.Coordinate != override || res.Legs[0].From.Code != "CNSHA" {
-			t.Errorf("%q resolved to %+v", code, res.Legs[0].From)
+		if from := res.Legs[0].From; from.Coordinate != override || from.Code != strings.TrimSpace(code) {
+			t.Errorf("%q resolved to %+v", code, from)
 		}
-		if got, _ := res.ToJSON(false); got != want {
-			t.Errorf("%q: output differs from the trimmed code", code)
+	}
+}
+
+type caseSensitiveResolver map[string]Coordinate
+
+func (r caseSensitiveResolver) TryResolve(code string) (Coordinate, string, bool) {
+	c, ok := r[code]
+	return c, "", ok
+}
+
+func TestMovement_LiteralCodesKeepTheirCaseForACustomResolver(t *testing.T) {
+	depot := Coordinate{Longitude: 5, Latitude: 52}
+	for _, code := range []string{"MyDepot", " MyDepot "} {
+		req := NewMovementRequest(&MovementLeg{From: Location{Code: code}, To: Location{Code: "NLRTM"}, Mode: ModeRoad})
+		req.Resolver = caseSensitiveResolver{"MyDepot": depot}
+		res, err := CalculateMovement(req)
+		if err != nil {
+			t.Fatalf("%q: %v", code, err)
 		}
+		if from := res.Legs[0].From; from.Coordinate != depot || from.Code != "MyDepot" {
+			t.Errorf("%q resolved to %+v", code, from)
+		}
+	}
+}
+
+func TestMovement_WhitespaceOnlyCodeIsRejectedEvenWithACoordinate(t *testing.T) {
+	c := Coordinate{Longitude: 5, Latitude: 52}
+	for _, from := range []Location{{Code: "  "}, {Code: "  ", Coordinate: &c}} {
+		_, err := CalculateMovement(NewMovementRequest(&MovementLeg{From: from, To: Location{Code: "NLRTM"}, Mode: ModeRoad}))
+		assertErrIs(t, err, ErrInvalidArgument, "cannot be blank")
 	}
 }
 

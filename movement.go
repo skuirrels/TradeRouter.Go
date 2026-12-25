@@ -368,7 +368,7 @@ func NewMovementRequest(legs ...*MovementLeg) *MovementRequest {
 		RailNetworkSnapKm:     25.0,
 		RoadRoutingMode:       RoadRoutingPreferNetworkThenEstimate,
 		RoadDurationMode:      RoadDurationConfiguredSpeed,
-		RoadDistanceEstimator: newDefaultDistanceDecayEstimator(),
+		RoadDistanceEstimator: defaultRoadDistanceEstimator(),
 		RoadRouteOverrides:    make(map[int]*SuppliedRoute),
 		RailRouteOverrides:    make(map[int]*SuppliedRoute),
 	}
