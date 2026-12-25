@@ -14,6 +14,23 @@ type RailHub struct {
 	Coordinate Coordinate
 }
 
+// clone returns a copy of h, or nil when h is nil.
+func (h *RailHub) clone() *RailHub {
+	if h == nil {
+		return nil
+	}
+	c := *h
+	return &c
+}
+
+func cloneRailHubs(hubs []*RailHub) []*RailHub {
+	out := make([]*RailHub, len(hubs))
+	for i, h := range hubs {
+		out[i] = h.clone()
+	}
+	return out
+}
+
 // RailHubDatabase indexes freight rail hubs by ID, city UN/LOCODE, and spatial position.
 type RailHubDatabase struct {
 	hubs   []*RailHub
@@ -38,7 +55,7 @@ func NewRailHubDatabase(hubs []*RailHub) (*RailHubDatabase, error) {
 		if _, exists := byID[key]; !exists {
 			order = append(order, key)
 		}
-		byID[key] = h
+		byID[key] = h.clone()
 	}
 
 	ordered := make([]*RailHub, len(order))
@@ -78,11 +95,9 @@ func (db *RailHubDatabase) Count() int {
 	return len(db.hubs)
 }
 
-// All returns a copy of all rail hubs in first-seen order.
+// All returns copies of all rail hubs in first-seen order.
 func (db *RailHubDatabase) All() []*RailHub {
-	out := make([]*RailHub, len(db.hubs))
-	copy(out, db.hubs)
-	return out
+	return cloneRailHubs(db.hubs)
 }
 
 // GetByID looks up a rail hub by its identifier case-insensitively.
@@ -91,7 +106,7 @@ func (db *RailHubDatabase) GetByID(id string) (*RailHub, error) {
 	if trimmed == "" {
 		return nil, argErrorf("rail hub ID cannot be blank")
 	}
-	return db.byID[strings.ToUpper(trimmed)], nil
+	return db.byID[strings.ToUpper(trimmed)].clone(), nil
 }
 
 // GetByCode returns all rail hubs serving the given city UN/LOCODE case-insensitively.
@@ -104,9 +119,7 @@ func (db *RailHubDatabase) GetByCode(code string) ([]*RailHub, error) {
 	if len(list) == 0 {
 		return nil, nil
 	}
-	out := make([]*RailHub, len(list))
-	copy(out, list)
-	return out, nil
+	return cloneRailHubs(list), nil
 }
 
 // FindNearestRailHub returns the rail hub closest to coord, or nil when empty.
@@ -115,5 +128,5 @@ func (db *RailHubDatabase) FindNearestRailHub(coord Coordinate) (*RailHub, error
 	if err != nil || !ok {
 		return nil, err
 	}
-	return item.Value, nil
+	return item.Value.clone(), nil
 }

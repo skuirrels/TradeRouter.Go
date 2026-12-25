@@ -222,6 +222,15 @@ func LocationFromCoordinate(coord Coordinate, name string) Location {
 	}
 }
 
+// clone returns a copy of l that does not share its Coordinate.
+func (l Location) clone() Location {
+	if l.Coordinate != nil {
+		c := *l.Coordinate
+		l.Coordinate = &c
+	}
+	return l
+}
+
 // String returns the best human-readable identifier for l.
 func (l Location) String() string {
 	if l.Code != "" {
@@ -286,6 +295,20 @@ type MovementLeg struct {
 	StopTeu    *float64
 }
 
+// clone returns a copy of l that shares no mutable state with it.
+func (l *MovementLeg) clone() *MovementLeg {
+	c := *l
+	c.From = l.From.clone()
+	c.To = l.To.clone()
+	if l.Run != nil {
+		run := *l.Run
+		c.Run = &run
+	}
+	c.StopKg = copyFloatPtr(l.StopKg)
+	c.StopTeu = copyFloatPtr(l.StopTeu)
+	return &c
+}
+
 // String formats a concise description of the leg.
 func (l *MovementLeg) String() string {
 	if l.Run != nil {
@@ -345,7 +368,7 @@ func NewMovementRequest(legs ...*MovementLeg) *MovementRequest {
 		RailNetworkSnapKm:     25.0,
 		RoadRoutingMode:       RoadRoutingPreferNetworkThenEstimate,
 		RoadDurationMode:      RoadDurationConfiguredSpeed,
-		RoadDistanceEstimator: DefaultDistanceDecayEstimator,
+		RoadDistanceEstimator: defaultRoadDistanceEstimator(),
 		RoadRouteOverrides:    make(map[int]*SuppliedRoute),
 		RailRouteOverrides:    make(map[int]*SuppliedRoute),
 	}

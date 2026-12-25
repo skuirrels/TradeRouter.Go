@@ -1,6 +1,7 @@
 package caching
 
 import (
+	"container/heap"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -24,21 +25,63 @@ type ByteCache interface {
 }
 
 type memEntry struct {
+	key       string
 	data      []byte
 	expiresAt time.Time
+	index     int // position in expiryHeap
+}
+
+// expiryHeap orders entries by expiry, soonest first.
+type expiryHeap []*memEntry
+
+func (h expiryHeap) Len() int           { return len(h) }
+func (h expiryHeap) Less(i, j int) bool { return h[i].expiresAt.Before(h[j].expiresAt) }
+func (h expiryHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].index, h[j].index = i, j
+}
+
+func (h *expiryHeap) Push(x any) {
+	e := x.(*memEntry)
+	e.index = len(*h)
+	*h = append(*h, e)
+}
+
+func (h *expiryHeap) Pop() any {
+	old := *h
+	last := len(old) - 1
+	e := old[last]
+	old[last] = nil
+	*h = old[:last]
+	return e
 }
 
 // MemoryByteCache is a thread-safe, TTL-expiring in-memory ByteCache.
+// Every Set removes all expired entries, whether or not their keys are read again.
 type MemoryByteCache struct {
-	mu      sync.RWMutex
-	entries map[string]memEntry
+	mu         sync.RWMutex
+	entries    map[string]*memEntry
+	expiry     expiryHeap
+	maxEntries int // 0 means unlimited
 }
 
-// NewMemoryByteCache constructs an empty in-memory ByteCache.
+// NewMemoryByteCache constructs an empty in-memory ByteCache with no limit on unexpired entries.
+// Use NewMemoryByteCacheWithLimit to bound memory when many distinct routes are requested.
 func NewMemoryByteCache() *MemoryByteCache {
 	return &MemoryByteCache{
-		entries: make(map[string]memEntry),
+		entries: make(map[string]*memEntry),
 	}
+}
+
+// NewMemoryByteCacheWithLimit constructs an in-memory ByteCache holding at most maxEntries.
+// When full, adding a key evicts the entry closest to expiry.
+func NewMemoryByteCacheWithLimit(maxEntries int) (*MemoryByteCache, error) {
+	if maxEntries < 1 {
+		return nil, fmt.Errorf("%w: maxEntries must be at least 1", traderouter.ErrInvalidArgument)
+	}
+	m := NewMemoryByteCache()
+	m.maxEntries = maxEntries
+	return m, nil
 }
 
 // Get returns a copy of the cached value or nil when missing or expired.
@@ -47,17 +90,9 @@ func (m *MemoryByteCache) Get(ctx context.Context, key string) ([]byte, error) {
 		return nil, ctx.Err()
 	}
 	m.mu.RLock()
+	defer m.mu.RUnlock()
 	entry, ok := m.entries[key]
-	m.mu.RUnlock()
-	if !ok {
-		return nil, nil
-	}
-	if time.Now().After(entry.expiresAt) {
-		m.mu.Lock()
-		if cur, still := m.entries[key]; still && time.Now().After(cur.expiresAt) {
-			delete(m.entries, key)
-		}
-		m.mu.Unlock()
+	if !ok || time.Now().After(entry.expiresAt) {
 		return nil, nil
 	}
 	out := make([]byte, len(entry.data))
@@ -73,12 +108,27 @@ func (m *MemoryByteCache) Set(ctx context.Context, key string, value []byte, ttl
 	cp := make([]byte, len(value))
 	copy(cp, value)
 	m.mu.Lock()
-	m.entries[key] = memEntry{
-		data:      cp,
-		expiresAt: time.Now().Add(ttl),
+	defer m.mu.Unlock()
+	now := time.Now()
+	if old, ok := m.entries[key]; ok {
+		m.remove(old)
 	}
-	m.mu.Unlock()
+	for len(m.expiry) > 0 && now.After(m.expiry[0].expiresAt) {
+		m.remove(m.expiry[0])
+	}
+	if m.maxEntries > 0 && len(m.entries) >= m.maxEntries {
+		m.remove(m.expiry[0])
+	}
+	entry := &memEntry{key: key, data: cp, expiresAt: now.Add(ttl)}
+	m.entries[key] = entry
+	heap.Push(&m.expiry, entry)
 	return nil
+}
+
+// remove deletes e from both indexes. The caller must hold the write lock.
+func (m *MemoryByteCache) remove(e *memEntry) {
+	heap.Remove(&m.expiry, e.index)
+	delete(m.entries, e.key)
 }
 
 // DistributedRoadRouteCache stores RoadRouteResults as versioned JSON entries in a ByteCache.

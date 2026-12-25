@@ -94,13 +94,13 @@ result, err := traderouter.CalculateMovementPlan(plan, nil, opts, nil, &tonnes, 
 if err != nil {
 	log.Fatal(err)
 }
-fmt.Println(result.ToText())
+fmt.Println(result.ToText(true))
 ```
 
 `MovementResult` includes:
 - Per-leg and total distances, distance basis/source/warnings, GeoJSON `FeatureCollection`, and choke points.
 - Modelled minimum transit time (travel + sea corridor allowance + port handling + connections / rail interchanges & border crossings).
-- GLEC v3.3 default CO₂e factors (with `GlecV32EmissionFactors()` available as an opt-in preset).
+- GLEC v3.3 default CO₂e factors (with `GlecV32Defaults()` available as an opt-in preset).
 
 ### North American freight rail
 
@@ -148,22 +148,22 @@ Measured on Apple M4 Pro (`darwin/arm64`, Go 1.27.5, `go test -run='^$' -bench=.
 
 | Scenario | Go (mean) | Go (alloc / op) | .NET 10 (mean) | .NET 10 (alloc) |
 |---|---:|---:|---:|---:|
-| Marseille to Cape Town, bidirectional Dijkstra | `101.1 µs` | `3.5 KB` (`6` allocs) | `86 µs` | `7.7 KB` |
-| Marseille to Cape Town, A* | **`56.3 µs`** | `3.5 KB` (`6` allocs) | `67 µs` | `7.7 KB` |
-| Shanghai to Rotterdam, bidirectional Dijkstra | `330.9 µs` | `8.4 KB` (`6` allocs) | `330–338 µs` | `18.7–28.1 KB` |
-| Shanghai to Rotterdam, A* | `301.4 µs` | `8.4 KB` (`6` allocs) | `298 µs` | `18.7 KB` |
-| Shanghai to Rotterdam, Dijkstra + `ReturnSeaAreas` | **`630.9 µs`** | `9.9 KB` (`8` allocs) | `775 µs` | `43.0 KB` |
-| Paris to Tokyo with port resolution | **`373.5 µs`** | `7.8 KB` (`16` allocs) | `441 µs` | `17.0 KB` |
-| Nearest-port KD-tree lookup | `44.6 ns` | `0 B` (`0` allocs) | `31 ns` | `0 B` |
-| 4-leg Melbourne movement | `311.1 µs` | `15.7 KB` (`192` allocs) | — | — |
-| Los Angeles to Chicago rail | `3.45 ms` | `79.6 KB` (`58` allocs) | — | — |
-| Cold start (maritime graph + port database) | **`13.5 ms`** | `15.6 MB` | `~75 ms` | — |
-| Parallel Dijkstra, Marseille–Cape Town (14 cores) | **`8.5 µs`** (~117k req/s) | `3.5 KB` (`6` allocs) | — | — |
+| Marseille to Cape Town, bidirectional Dijkstra | `95.1 µs` | `3.5 KB` (`7` allocs) | `86 µs` | `7.7 KB` |
+| Marseille to Cape Town, A* | **`56.5 µs`** | `3.6 KB` (`7` allocs) | `67 µs` | `7.7 KB` |
+| Shanghai to Rotterdam, bidirectional Dijkstra | `333.1 µs` | `8.6 KB` (`7` allocs) | `330–338 µs` | `18.7–28.1 KB` |
+| Shanghai to Rotterdam, A* | **`198.4 µs`** | `8.4 KB` (`7` allocs) | `298 µs` | `18.7 KB` |
+| Shanghai to Rotterdam, Dijkstra + `ReturnSeaAreas` | **`638.2 µs`** | `9.5 KB` (`9` allocs) | `775 µs` | `43.0 KB` |
+| Paris to Tokyo with port resolution | **`384.6 µs`** | `8.9 KB` (`26` allocs) | `441 µs` | `17.0 KB` |
+| Nearest-port KD-tree lookup | `67.9 ns` | `112 B` (`1` alloc) | `31 ns` | `0 B` |
+| 4-leg Melbourne movement | `326.4 µs` | `24.8 KB` (`225` allocs) | — | — |
+| Los Angeles to Chicago rail | `3.32 ms` | `79.6 KB` (`58` allocs) | — | — |
+| Cold start (maritime graph + port database) | **`13.6 ms`** | `15.6 MB` | `~75 ms` | — |
+| Parallel Dijkstra, Marseille–Cape Town (14 cores) | **`8.4 µs`** (~119k req/s) | `3.5 KB` (`7` allocs) | — | — |
 
 Key design choices behind these numbers:
 - Forward and reverse CSR graphs with generation-stamped `sync.Pool` scratch buffers and a boxing-free 4-ary min-heap (`minHeap4`).
 - Precomputed unit-sphere vectors on `MaritimeGraph` driving an admissible A* heuristic (`max(hScale*d, alpha*d - slack)`) that overcomes `marnet.json.gz`'s 0.1 km quantization of sub-50m edges.
-- Non-generic, iterative, pre-order DFS spherical KD-tree with compact 32-byte geometry nodes (`0 B/op`, `0 allocs/op`).
+- Non-generic, iterative, pre-order DFS spherical KD-tree with compact 32-byte geometry nodes. The tree search does not allocate; port lookups allocate only the copy they return.
 - Zero-reflection streaming JSON scanner (`jsonScan`) for compressed embedded datasets.
 - Pooled `seaAreaWalk` scratch buffers and zero-map interval merging for sea-area traversals.
 

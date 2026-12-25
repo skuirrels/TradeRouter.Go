@@ -22,7 +22,7 @@ func NewAirportDatabase(entries []*UnLocode) (*AirportDatabase, error) {
 		}
 		key := strings.ToUpper(strings.TrimSpace(e.Code))
 		if e.IsAirport() && e.Coordinate != nil {
-			byCode[key] = e
+			byCode[key] = e.clone()
 		} else {
 			delete(byCode, key)
 		}
@@ -74,10 +74,12 @@ func (db *AirportDatabase) Count() int {
 	return len(db.airports)
 }
 
-// All returns a copy of all indexed airports ordered by code.
+// All returns copies of all indexed airports ordered by code.
 func (db *AirportDatabase) All() []*UnLocode {
 	out := make([]*UnLocode, len(db.airports))
-	copy(out, db.airports)
+	for i, a := range db.airports {
+		out[i] = a.clone()
+	}
 	return out
 }
 
@@ -87,7 +89,7 @@ func (db *AirportDatabase) GetByCode(code string) (*UnLocode, error) {
 	if trimmed == "" {
 		return nil, argErrorf("airport code cannot be blank")
 	}
-	return db.byCode[strings.ToUpper(trimmed)], nil
+	return db.byCode[strings.ToUpper(trimmed)].clone(), nil
 }
 
 // FindNearestAirport returns the airport closest to coord, or nil when empty.
@@ -97,5 +99,5 @@ func (db *AirportDatabase) FindNearestAirport(coord Coordinate) (*UnLocode, erro
 	if err != nil || !ok {
 		return nil, err
 	}
-	return item.Value, nil
+	return item.Value.clone(), nil
 }

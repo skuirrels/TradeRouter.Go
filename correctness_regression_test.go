@@ -122,7 +122,7 @@ func TestPortDatabase_DuplicateCodeRequiresExplicitDisambiguation(t *testing.T) 
 	if err != nil {
 		t.Fatalf("GetByCodeCandidates error: %v", err)
 	}
-	if len(candidates) != 2 || candidates[0] != west || candidates[1] != east {
+	if len(candidates) != 2 || !reflect.DeepEqual(candidates, []*Port{west, east}) {
 		t.Fatalf("GetByCodeCandidates = %+v, want [west, east]", candidates)
 	}
 
@@ -134,8 +134,8 @@ func TestPortDatabase_DuplicateCodeRequiresExplicitDisambiguation(t *testing.T) 
 	if err != nil {
 		t.Fatalf("GetByCodeNear error: %v", err)
 	}
-	if got != east {
-		t.Fatalf("GetByCodeNear returned %+v, want east pointer", got)
+	if !reflect.DeepEqual(got, east) {
+		t.Fatalf("GetByCodeNear returned %+v, want east", got)
 	}
 }
 

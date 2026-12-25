@@ -55,7 +55,7 @@ func WaypointFrom(loc Location, kind WaypointKind) Waypoint {
 	if !kind.IsValid() {
 		return Waypoint{err: rangeErrorf("kind", "Unknown waypoint kind: %d", kind)}
 	}
-	return Waypoint{loc: loc, kind: kind}
+	return Waypoint{loc: loc.clone(), kind: kind}
 }
 
 type runStop struct {
@@ -258,13 +258,15 @@ func PlanFromPickups(runs ...*PickupRun) *MovementPlan {
 	return &MovementPlan{legs: legs, current: *hub}
 }
 
-// Legs returns a copy of the legs accumulated so far.
+// Legs returns independent copies of the legs accumulated so far.
 func (p *MovementPlan) Legs() []*MovementLeg {
 	if p == nil {
 		return nil
 	}
 	out := make([]*MovementLeg, len(p.legs))
-	copy(out, p.legs)
+	for i, leg := range p.legs {
+		out[i] = leg.clone()
+	}
 	return out
 }
 
