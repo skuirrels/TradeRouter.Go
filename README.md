@@ -17,6 +17,10 @@ go get github.com/skuirrels/TradeRouter.Go/v2
 
 Requires Go 1.24 or later. The module has zero external dependencies.
 
+### Versioning
+
+The major and minor version match [TradeRouter.Net](https://github.com/skuirrels/TradeRouter.Net) and [TradeRouter.Java](https://github.com/skuirrels/TradeRouter.Java): every 2.22.x release has the same routing features and datasets. Patch numbers are independent, because each port releases its own fixes, so Go 2.22.3 and .NET 2.22.0 belong together. See the [changelog](CHANGELOG.md) for what each Go release changed.
+
 ## Quick start
 
 ### Sea route between coordinates or port codes

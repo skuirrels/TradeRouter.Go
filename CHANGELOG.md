@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to TradeRouter.Go are recorded here. The project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html), and its first release matches TradeRouter.Net 2.22.0.
+All notable changes to TradeRouter.Go are recorded here. The project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html), and its first release matches TradeRouter.Net 2.22.0. Major and minor versions match TradeRouter.Net and TradeRouter.Java; patch numbers are independent.
 
 ## [2.22.3] - 2026-12-26
 
