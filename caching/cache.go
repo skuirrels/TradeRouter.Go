@@ -18,6 +18,7 @@ const MaximumTimeToLive = 36_525 * 24 * time.Hour
 // RoadRouteCache stores road-route results for CachingRoadRouteProvider.
 // Implementations must be safe for concurrent use and should return store errors
 // so CachingRoadRouteProvider can report them and fall back to the wrapped provider.
+// Get must return nil, nil when key is absent or expired, not an error.
 type RoadRouteCache interface {
 	Get(ctx context.Context, key RoadRouteCacheKey) (*traderouter.RoadRouteResult, error)
 	Set(ctx context.Context, key RoadRouteCacheKey, result *traderouter.RoadRouteResult, ttl time.Duration) error

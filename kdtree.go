@@ -236,10 +236,20 @@ func kdEntryAxis(e *kdBuildEntry, axis uint8) float64 {
 }
 
 // nthElement partitions slice so that slice[k] holds the element that would appear there
-// in sorted order by axis, with elements < slice[k] before it and >= after it.
+// in sorted order by axis, with no larger element before it and no smaller one after it.
+//
+// The order it leaves equal elements in decides which of several places at one position a nearest
+// query returns, so changing the partition changes results.
 func nthElement(slice []kdBuildEntry, k int, axis uint8) {
 	lo, hi := 0, len(slice)-1
+	// Many equal elements, such as points on one latitude, make this partition quadratic. Ordinary
+	// data needs about three passes, so past the budget the rest goes to one that groups equals.
+	budget := 16 * len(slice)
 	for lo < hi {
+		if budget -= hi - lo; budget < 0 {
+			nthElementGrouped(slice[lo:hi+1], k-lo, axis)
+			return
+		}
 		// Median-of-three pivot selection for O(N) expected build time even on sorted input.
 		mid := lo + (hi-lo)/2
 		if kdEntryAxis(&slice[mid], axis) < kdEntryAxis(&slice[lo], axis) {
@@ -270,4 +280,44 @@ func nthElement(slice []kdBuildEntry, k int, axis uint8) {
 			hi = store - 1
 		}
 	}
+}
+
+// nthElementGrouped is nthElement with elements equal to the pivot grouped in the middle, so it
+// stays linear however many are equal.
+func nthElementGrouped(slice []kdBuildEntry, k int, axis uint8) {
+	lo, hi := 0, len(slice)-1
+	for lo < hi {
+		pivot := median3(
+			kdEntryAxis(&slice[lo], axis),
+			kdEntryAxis(&slice[lo+(hi-lo)/2], axis),
+			kdEntryAxis(&slice[hi], axis))
+
+		// Three-way partition: [lo,lt) < pivot, [lt,i) == pivot, (gt,hi] > pivot.
+		lt, i, gt := lo, lo, hi
+		for i <= gt {
+			switch v := kdEntryAxis(&slice[i], axis); {
+			case v < pivot:
+				slice[lt], slice[i] = slice[i], slice[lt]
+				lt++
+				i++
+			case v > pivot:
+				slice[gt], slice[i] = slice[i], slice[gt]
+				gt--
+			default:
+				i++
+			}
+		}
+		switch {
+		case k < lt:
+			hi = lt - 1
+		case k > gt:
+			lo = gt + 1
+		default:
+			return
+		}
+	}
+}
+
+func median3(a, b, c float64) float64 {
+	return max(min(a, b), min(max(a, b), c))
 }

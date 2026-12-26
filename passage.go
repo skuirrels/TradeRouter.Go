@@ -83,14 +83,6 @@ func passageBit(name string) uint16 {
 	return passageBits[strings.ToLower(strings.TrimSpace(name))]
 }
 
-func restrictionsMask(restrictions map[string]struct{}) uint16 {
-	var mask uint16
-	for r := range restrictions {
-		mask |= passageBit(r)
-	}
-	return mask
-}
-
 // ValidPassages returns a slice copy of all recognized passage identifiers.
 func ValidPassages() []string {
 	out := make([]string, len(allPassagesOrdered))

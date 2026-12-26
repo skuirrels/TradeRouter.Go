@@ -155,9 +155,10 @@ Measured on Apple M4 Pro (`darwin/arm64`, Go 1.27.5, `go test -run='^$' -bench=.
 | Shanghai to Rotterdam, Dijkstra + `ReturnSeaAreas` | **`638.2 µs`** | `9.5 KB` (`9` allocs) | `775 µs` | `43.0 KB` |
 | Paris to Tokyo with port resolution | **`384.6 µs`** | `8.9 KB` (`26` allocs) | `441 µs` | `17.0 KB` |
 | Nearest-port KD-tree lookup | `67.9 ns` | `112 B` (`1` alloc) | `31 ns` | `0 B` |
+| Nearest terminal in one country | `11.6 µs` | `144 B` (`3` allocs) | — | — |
 | 4-leg Melbourne movement | `326.4 µs` | `24.8 KB` (`225` allocs) | — | — |
 | Los Angeles to Chicago rail | `3.32 ms` | `79.6 KB` (`58` allocs) | — | — |
-| Cold start (maritime graph + port database) | **`13.6 ms`** | `15.6 MB` | `~75 ms` | — |
+| Cold start (maritime graph + port database) | **`14.9 ms`** | `16.1 MB` | `~75 ms` | — |
 | Parallel Dijkstra, Marseille–Cape Town (14 cores) | **`8.4 µs`** (~119k req/s) | `3.5 KB` (`7` allocs) | — | — |
 
 Key design choices behind these numbers:

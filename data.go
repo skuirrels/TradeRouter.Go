@@ -6,7 +6,6 @@ import (
 	"embed"
 	"encoding/json"
 	"io"
-	"strconv"
 	"strings"
 )
 
@@ -20,286 +19,131 @@ func readEmbeddedBytes(name string) ([]byte, error) {
 func readEmbeddedGzip(name string) ([]byte, error) {
 	raw, err := readEmbeddedBytes(name)
 	if err != nil {
-		return nil, dataErrorf("embedded resource '%s' not found: %v", name, err)
+		return nil, dataErrorf("embedded resource '%s' not found: %w", name, err)
 	}
 	zr, err := gzip.NewReader(bytes.NewReader(raw))
 	if err != nil {
-		return nil, dataErrorf("failed to decompress '%s': %v", name, err)
+		return nil, dataErrorf("failed to decompress '%s': %w", name, err)
 	}
 	defer zr.Close()
 	data, err := io.ReadAll(zr)
 	if err != nil {
-		return nil, dataErrorf("failed to read decompressed '%s': %v", name, err)
+		return nil, dataErrorf("failed to read decompressed '%s': %w", name, err)
 	}
 	return data, nil
 }
 
 // LoadMaritimeGraph loads and indexes the embedded marnet.json.gz maritime navigation graph.
 func LoadMaritimeGraph() (*MaritimeGraph, error) {
-	data, err := readEmbeddedGzip("marnet.json.gz")
+	const name = "marnet.json.gz"
+	data, err := readEmbeddedGzip(name)
 	if err != nil {
 		return nil, err
 	}
+	return parseMaritimeGraph(name, data)
+}
 
+// parseMaritimeGraph reads {"nodes":[[lon,lat],...],"edges":[[from,to,weight,passage],...]}.
+func parseMaritimeGraph(name string, data []byte) (*MaritimeGraph, error) {
 	graph := newMaritimeGraphSized(10_000)
 	s := jsonScan{b: data}
-	if err := s.expect('{'); err != nil {
-		return nil, dataErrorf("marnet.json.gz: %v", err)
-	}
-	for {
-		s.skipWS()
-		if s.peek() == '}' {
-			break
-		}
-		key, err := s.readString()
-		if err != nil {
-			return nil, dataErrorf("marnet.json.gz: %v", err)
-		}
-		if err := s.expect(':'); err != nil {
-			return nil, dataErrorf("marnet.json.gz: %v", err)
-		}
+	s.object(func(key string) {
 		switch key {
 		case "nodes":
-			if err := s.expect('['); err != nil {
-				return nil, dataErrorf("marnet.json.gz nodes: %v", err)
-			}
-			for {
-				s.skipWS()
-				if s.peek() == ']' {
-					s.i++
-					break
-				}
-				if err := s.expect('['); err != nil {
-					return nil, dataErrorf("marnet.json.gz node: %v", err)
-				}
-				lon, err := s.readFloat64()
-				if err != nil {
-					return nil, dataErrorf("marnet.json.gz node lon: %v", err)
-				}
-				if err := s.expect(','); err != nil {
-					return nil, dataErrorf("marnet.json.gz node: %v", err)
-				}
-				lat, err := s.readFloat64()
-				if err != nil {
-					return nil, dataErrorf("marnet.json.gz node lat: %v", err)
-				}
-				if err := s.expect(']'); err != nil {
-					return nil, dataErrorf("marnet.json.gz node: %v", err)
-				}
-				if _, err := graph.AddNode(Coordinate{Longitude: lon, Latitude: lat}); err != nil {
-					return nil, err
-				}
-				s.skipComma()
-			}
+			s.array(func() { s.node(graph) })
 		case "edges":
-			if err := s.expect('['); err != nil {
-				return nil, dataErrorf("marnet.json.gz edges: %v", err)
-			}
-			for {
-				s.skipWS()
-				if s.peek() == ']' {
-					s.i++
-					break
+			s.array(func() {
+				s.expect('[')
+				u := s.readInt()
+				s.expect(',')
+				v := s.readInt()
+				s.expect(',')
+				w := s.readFloat64()
+				s.expect(',')
+				passage := s.readNullableString()
+				s.expect(']')
+				if s.err == nil {
+					s.fail(graph.AddDirectedEdge(u, v, w, passage))
 				}
-				if err := s.expect('['); err != nil {
-					return nil, dataErrorf("marnet.json.gz edge: %v", err)
-				}
-				u, err := s.readInt()
-				if err != nil {
-					return nil, dataErrorf("marnet.json.gz edge u: %v", err)
-				}
-				if err := s.expect(','); err != nil {
-					return nil, dataErrorf("marnet.json.gz edge: %v", err)
-				}
-				v, err := s.readInt()
-				if err != nil {
-					return nil, dataErrorf("marnet.json.gz edge v: %v", err)
-				}
-				if err := s.expect(','); err != nil {
-					return nil, dataErrorf("marnet.json.gz edge: %v", err)
-				}
-				w, err := s.readFloat64()
-				if err != nil {
-					return nil, dataErrorf("marnet.json.gz edge weight: %v", err)
-				}
-				if err := s.expect(','); err != nil {
-					return nil, dataErrorf("marnet.json.gz edge: %v", err)
-				}
-				passage, err := s.readNullableString()
-				if err != nil {
-					return nil, dataErrorf("marnet.json.gz edge passage: %v", err)
-				}
-				if err := s.expect(']'); err != nil {
-					return nil, dataErrorf("marnet.json.gz edge: %v", err)
-				}
-				if err := graph.AddDirectedEdge(u, v, w, passage); err != nil {
-					return nil, err
-				}
-				s.skipComma()
-			}
+			})
 		default:
-			if err := s.skipValue(); err != nil {
-				return nil, dataErrorf("marnet.json.gz skip %s: %v", key, err)
-			}
+			s.skipValue()
 		}
-		s.skipComma()
-	}
-
-	if err := graph.BuildIndex(); err != nil {
-		return nil, err
-	}
-	return graph, nil
+	})
+	return finishGraph(name, graph, s.err)
 }
 
 // LoadRailGraph loads and indexes the embedded rail-narn.json.gz North American rail network.
 func LoadRailGraph() (*MaritimeGraph, error) {
-	data, err := readEmbeddedGzip("rail-narn.json.gz")
+	const name = "rail-narn.json.gz"
+	data, err := readEmbeddedGzip(name)
 	if err != nil {
 		return nil, err
 	}
+	return parseRailGraph(name, data)
+}
 
-	graph := newMaritimeGraphSized(90_000)
-	var owners []string
+// parseRailGraph reads {"owners":[name,...],"nodes":[[lon,lat],...],"edges":[[from,to,weight,owner],...]}.
+// Each edge is usable in both directions.
+func parseRailGraph(name string, data []byte) (*MaritimeGraph, error) {
 	type rawEdge struct {
 		u, v     int
 		w        float64
 		ownerIdx int
 	}
-	edges := make([]rawEdge, 0, 92_000)
-
+	graph := newMaritimeGraphSized(90_000)
+	var owners []string
+	edges := make([]rawEdge, 0, 92_000) // held back because "owners" may come after "edges"
 	s := jsonScan{b: data}
-	if err := s.expect('{'); err != nil {
-		return nil, dataErrorf("rail-narn.json.gz: %v", err)
-	}
-	for {
-		s.skipWS()
-		if s.peek() == '}' {
-			break
-		}
-		key, err := s.readString()
-		if err != nil {
-			return nil, dataErrorf("rail-narn.json.gz: %v", err)
-		}
-		if err := s.expect(':'); err != nil {
-			return nil, dataErrorf("rail-narn.json.gz: %v", err)
-		}
+	s.object(func(key string) {
 		switch key {
 		case "owners":
-			if err := s.expect('['); err != nil {
-				return nil, dataErrorf("rail-narn.json.gz owners: %v", err)
-			}
-			for {
-				s.skipWS()
-				if s.peek() == ']' {
-					s.i++
-					break
-				}
-				o, err := s.readNullableString()
-				if err != nil {
-					return nil, dataErrorf("rail-narn.json.gz owner: %v", err)
-				}
-				owners = append(owners, o)
-				s.skipComma()
-			}
+			s.array(func() { owners = append(owners, s.readNullableString()) })
 		case "nodes":
-			if err := s.expect('['); err != nil {
-				return nil, dataErrorf("rail-narn.json.gz nodes: %v", err)
-			}
-			for {
-				s.skipWS()
-				if s.peek() == ']' {
-					s.i++
-					break
-				}
-				if err := s.expect('['); err != nil {
-					return nil, dataErrorf("rail-narn.json.gz node: %v", err)
-				}
-				lon, err := s.readFloat64()
-				if err != nil {
-					return nil, dataErrorf("rail-narn.json.gz node lon: %v", err)
-				}
-				if err := s.expect(','); err != nil {
-					return nil, dataErrorf("rail-narn.json.gz node: %v", err)
-				}
-				lat, err := s.readFloat64()
-				if err != nil {
-					return nil, dataErrorf("rail-narn.json.gz node lat: %v", err)
-				}
-				if err := s.expect(']'); err != nil {
-					return nil, dataErrorf("rail-narn.json.gz node: %v", err)
-				}
-				if _, err := graph.AddNode(Coordinate{Longitude: lon, Latitude: lat}); err != nil {
-					return nil, err
-				}
-				s.skipComma()
-			}
+			s.array(func() { s.node(graph) })
 		case "edges":
-			if err := s.expect('['); err != nil {
-				return nil, dataErrorf("rail-narn.json.gz edges: %v", err)
-			}
-			for {
-				s.skipWS()
-				if s.peek() == ']' {
-					s.i++
-					break
-				}
-				if err := s.expect('['); err != nil {
-					return nil, dataErrorf("rail-narn.json.gz edge: %v", err)
-				}
-				u, err := s.readInt()
-				if err != nil {
-					return nil, dataErrorf("rail-narn.json.gz edge u: %v", err)
-				}
-				if err := s.expect(','); err != nil {
-					return nil, dataErrorf("rail-narn.json.gz edge: %v", err)
-				}
-				v, err := s.readInt()
-				if err != nil {
-					return nil, dataErrorf("rail-narn.json.gz edge v: %v", err)
-				}
-				if err := s.expect(','); err != nil {
-					return nil, dataErrorf("rail-narn.json.gz edge: %v", err)
-				}
-				w, err := s.readFloat64()
-				if err != nil {
-					return nil, dataErrorf("rail-narn.json.gz edge weight: %v", err)
-				}
-				if err := s.expect(','); err != nil {
-					return nil, dataErrorf("rail-narn.json.gz edge: %v", err)
-				}
-				ownerIdx, err := s.readInt()
-				if err != nil {
-					return nil, dataErrorf("rail-narn.json.gz edge owner: %v", err)
-				}
-				if err := s.expect(']'); err != nil {
-					return nil, dataErrorf("rail-narn.json.gz edge: %v", err)
-				}
-				edges = append(edges, rawEdge{u: u, v: v, w: w, ownerIdx: ownerIdx})
-				s.skipComma()
-			}
+			s.array(func() {
+				var e rawEdge
+				s.expect('[')
+				e.u = s.readInt()
+				s.expect(',')
+				e.v = s.readInt()
+				s.expect(',')
+				e.w = s.readFloat64()
+				s.expect(',')
+				e.ownerIdx = s.readInt()
+				s.expect(']')
+				edges = append(edges, e)
+			})
 		default:
-			if err := s.skipValue(); err != nil {
-				return nil, dataErrorf("rail-narn.json.gz skip %s: %v", key, err)
-			}
+			s.skipValue()
 		}
-		s.skipComma()
-	}
-
+	})
 	for _, e := range edges {
+		if s.err != nil {
+			break
+		}
 		var owner string
 		if e.ownerIdx >= 0 && e.ownerIdx < len(owners) {
 			owner = owners[e.ownerIdx]
 		}
-		if err := graph.AddDirectedEdge(e.u, e.v, e.w, owner); err != nil {
-			return nil, err
-		}
-		if err := graph.AddDirectedEdge(e.v, e.u, e.w, owner); err != nil {
-			return nil, err
-		}
+		s.fail(graph.AddDirectedEdge(e.u, e.v, e.w, owner))
+		s.fail(graph.AddDirectedEdge(e.v, e.u, e.w, owner))
 	}
+	return finishGraph(name, graph, s.err)
+}
 
+// finishGraph indexes a parsed graph. A dataset without nodes or edges is an error, because it
+// would otherwise load as a network on which nothing can be routed.
+func finishGraph(name string, graph *MaritimeGraph, err error) (*MaritimeGraph, error) {
+	if err != nil {
+		return nil, dataErrorf("%s: %w", name, err)
+	}
+	if nodes, edges := graph.NodeCount(), graph.EdgeCount(); nodes == 0 || edges == 0 {
+		return nil, dataErrorf("%s has %d nodes and %d edges; both are required", name, nodes, edges)
+	}
 	if err := graph.BuildIndex(); err != nil {
-		return nil, err
+		return nil, dataErrorf("%s: %w", name, err)
 	}
 	return graph, nil
 }
@@ -320,7 +164,7 @@ func LoadPortDatabase() (*PortDatabase, error) {
 		ToCountries []string `json:"to_cty"`
 	}
 	if err := json.Unmarshal(data, &rawPorts); err != nil {
-		return nil, dataErrorf("ports.json.gz: %v", err)
+		return nil, dataErrorf("ports.json.gz: %w", err)
 	}
 	ports := make([]*Port, len(rawPorts))
 	for i, rp := range rawPorts {
@@ -365,7 +209,7 @@ func loadUnLocodeSupplement() (map[string]struct {
 	}
 	var items []supplementEntry
 	if err := json.Unmarshal(data, &items); err != nil {
-		return nil, dataErrorf("unlocode-supplement.json.gz: %v", err)
+		return nil, dataErrorf("unlocode-supplement.json.gz: %w", err)
 	}
 	result := make(map[string]struct {
 		coord  Coordinate
@@ -390,11 +234,11 @@ func loadUnLocodeSupplement() (map[string]struct {
 func loadFunctionSupplementEntries(fileName string) ([]functionSupplementEntry, error) {
 	data, err := readEmbeddedBytes(fileName)
 	if err != nil {
-		return nil, nil
+		return nil, dataErrorf("embedded resource '%s' not found: %w", fileName, err)
 	}
 	var items []functionSupplementEntry
 	if err := json.Unmarshal(data, &items); err != nil {
-		return nil, dataErrorf("%s: %v", fileName, err)
+		return nil, dataErrorf("%s: %w", fileName, err)
 	}
 	return items, nil
 }
@@ -413,68 +257,51 @@ func loadFunctionSupplementSet(fileName string) (map[string]struct{}, error) {
 	return out, nil
 }
 
-func loadRawUnLocodeFunctions() (map[string]LocationFunctions, error) {
-	data, err := readEmbeddedGzip("unlocode.json.gz")
+type rawUnLocode struct {
+	code, name string
+	coordinate *Coordinate
+	functions  LocationFunctions
+}
+
+// scanUnLocodes reads the published rows [code,name,lon,lat,functions] and passes each to visit.
+func scanUnLocodes(visit func(rawUnLocode)) error {
+	const name = "unlocode.json.gz"
+	data, err := readEmbeddedGzip(name)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	result := make(map[string]LocationFunctions, 120_000)
 	s := jsonScan{b: data}
-	if err := s.expect('['); err != nil {
-		return nil, dataErrorf("unlocode.json.gz: %v", err)
+	s.array(func() {
+		var row rawUnLocode
+		s.expect('[')
+		row.code = s.readString()
+		s.expect(',')
+		row.name = s.readNullableString()
+		s.expect(',')
+		lon, hasLon := s.readNullableFloat64()
+		s.expect(',')
+		lat, hasLat := s.readNullableFloat64()
+		s.expect(',')
+		row.functions = LocationFunctions(s.readInt())
+		s.expect(']')
+		if hasLon != hasLat {
+			s.fail(dataErrorf("%s has only half a coordinate", row.code))
+		}
+		if hasLon && hasLat {
+			row.coordinate = &Coordinate{Longitude: lon, Latitude: lat}
+		}
+		if s.err == nil {
+			visit(row)
+		}
+	})
+	if s.err != nil {
+		return dataErrorf("%s: %w", name, s.err)
 	}
-	for {
-		s.skipWS()
-		if s.peek() == ']' {
-			break
-		}
-		if err := s.expect('['); err != nil {
-			return nil, dataErrorf("unlocode.json.gz row: %v", err)
-		}
-		code, err := s.readString()
-		if err != nil {
-			return nil, err
-		}
-		if err := s.expect(','); err != nil {
-			return nil, err
-		}
-		if _, err := s.readNullableString(); err != nil {
-			return nil, err
-		}
-		if err := s.expect(','); err != nil {
-			return nil, err
-		}
-		if _, _, err := s.readNullableFloat64(); err != nil {
-			return nil, err
-		}
-		if err := s.expect(','); err != nil {
-			return nil, err
-		}
-		if _, _, err := s.readNullableFloat64(); err != nil {
-			return nil, err
-		}
-		if err := s.expect(','); err != nil {
-			return nil, err
-		}
-		fn, err := s.readInt()
-		if err != nil {
-			return nil, err
-		}
-		if err := s.expect(']'); err != nil {
-			return nil, err
-		}
-		result[strings.ToUpper(code)] = LocationFunctions(fn)
-		s.skipComma()
-	}
-	return result, nil
+	return nil
 }
 
 // LoadUnLocodes loads the embedded UN/LOCODE database merged with all coordinate and function supplements.
 func LoadUnLocodes() (*UnLocodeDatabase, error) {
-	data, err := readEmbeddedGzip("unlocode.json.gz")
-	if err != nil {
-		return nil, err
-	}
 	supplement, err := loadUnLocodeSupplement()
 	if err != nil {
 		return nil, err
@@ -493,56 +320,9 @@ func LoadUnLocodes() (*UnLocodeDatabase, error) {
 	}
 
 	entries := make([]*UnLocode, 0, 118_000)
-	s := jsonScan{b: data}
-	if err := s.expect('['); err != nil {
-		return nil, dataErrorf("unlocode.json.gz: %v", err)
-	}
-	for {
-		s.skipWS()
-		if s.peek() == ']' {
-			break
-		}
-		if err := s.expect('['); err != nil {
-			return nil, dataErrorf("unlocode.json.gz row: %v", err)
-		}
-		code, err := s.readString()
-		if err != nil {
-			return nil, dataErrorf("unlocode.json.gz code: %v", err)
-		}
-		if err := s.expect(','); err != nil {
-			return nil, err
-		}
-		name, err := s.readNullableString()
-		if err != nil {
-			return nil, dataErrorf("unlocode.json.gz name: %v", err)
-		}
-		if err := s.expect(','); err != nil {
-			return nil, err
-		}
-		lon, hasLon, err := s.readNullableFloat64()
-		if err != nil {
-			return nil, dataErrorf("unlocode.json.gz lon: %v", err)
-		}
-		if err := s.expect(','); err != nil {
-			return nil, err
-		}
-		lat, hasLat, err := s.readNullableFloat64()
-		if err != nil {
-			return nil, dataErrorf("unlocode.json.gz lat: %v", err)
-		}
-		if err := s.expect(','); err != nil {
-			return nil, err
-		}
-		fnInt, err := s.readInt()
-		if err != nil {
-			return nil, dataErrorf("unlocode.json.gz functions: %v", err)
-		}
-		if err := s.expect(']'); err != nil {
-			return nil, err
-		}
-
-		upper := strings.ToUpper(code)
-		functions := LocationFunctions(fnInt)
+	err = scanUnLocodes(func(row rawUnLocode) {
+		upper := strings.ToUpper(row.code)
+		functions := row.functions
 		if _, ok := seaSup[upper]; ok {
 			functions |= FuncSeaPort
 		}
@@ -553,11 +333,9 @@ func LoadUnLocodes() (*UnLocodeDatabase, error) {
 			functions |= FuncAirport
 		}
 
-		var coord *Coordinate
+		coord := row.coordinate
 		coordSource := ""
-		if hasLon && hasLat {
-			c := Coordinate{Longitude: lon, Latitude: lat}
-			coord = &c
+		if coord != nil {
 			coordSource = "UNECE"
 		}
 		if extra, ok := supplement[upper]; ok {
@@ -567,13 +345,15 @@ func LoadUnLocodes() (*UnLocodeDatabase, error) {
 		}
 
 		entries = append(entries, &UnLocode{
-			Code:             code,
-			Name:             name,
+			Code:             row.code,
+			Name:             row.name,
 			Coordinate:       coord,
 			Functions:        functions,
 			CoordinateSource: coordSource,
 		})
-		s.skipComma()
+	})
+	if err != nil {
+		return nil, err
 	}
 	return newUnLocodeDatabaseOwning(entries), nil
 }
@@ -582,7 +362,7 @@ func LoadUnLocodes() (*UnLocodeDatabase, error) {
 func LoadSeaAreaCatalogue() ([]SeaAreaInfo, error) {
 	data, err := readEmbeddedBytes("sea-areas.json")
 	if err != nil {
-		return nil, dataErrorf("embedded resource 'sea-areas.json' not found: %v", err)
+		return nil, dataErrorf("embedded resource 'sea-areas.json' not found: %w", err)
 	}
 	var raw []struct {
 		ID       *string `json:"id"`
@@ -591,7 +371,7 @@ func LoadSeaAreaCatalogue() ([]SeaAreaInfo, error) {
 		NeID     *int64  `json:"ne_id"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, dataErrorf("sea-areas.json: %v", err)
+		return nil, dataErrorf("sea-areas.json: %w", err)
 	}
 	out := make([]SeaAreaInfo, len(raw))
 	for i, r := range raw {
@@ -627,131 +407,41 @@ func loadSeaAreaIndex() (*seaAreaIndex, error) {
 		return nil, err
 	}
 
-	// Fast custom scan of sea-area-polygons.json.gz:
 	// {"areas":[{"ne_id":..., "polygons":[[[[lon,lat],...],...],...]},...]}
 	ringsByNeID := make(map[int64][][]float64, len(catalogue))
 	s := jsonScan{b: data}
-	if err := s.expect('{'); err != nil {
-		return nil, dataErrorf("sea-area-polygons.json.gz: %v", err)
-	}
-	for {
-		s.skipWS()
-		if s.peek() == '}' {
-			break
-		}
-		key, err := s.readString()
-		if err != nil {
-			return nil, dataErrorf("sea-area-polygons.json.gz: %v", err)
-		}
-		if err := s.expect(':'); err != nil {
-			return nil, dataErrorf("sea-area-polygons.json.gz: %v", err)
-		}
+	s.object(func(key string) {
 		if key != "areas" {
-			if err := s.skipValue(); err != nil {
-				return nil, dataErrorf("sea-area-polygons.json.gz: %v", err)
-			}
-			s.skipComma()
-			continue
+			s.skipValue()
+			return
 		}
-		if err := s.expect('['); err != nil {
-			return nil, dataErrorf("sea-area-polygons.json.gz areas: %v", err)
-		}
-		for {
-			s.skipWS()
-			if s.peek() == ']' {
-				s.i++
-				break
-			}
-			if err := s.expect('{'); err != nil {
-				return nil, dataErrorf("sea-area-polygons.json.gz area: %v", err)
-			}
+		s.array(func() {
 			var neID int64
 			var rings [][]float64
-			for {
-				s.skipWS()
-				if s.peek() == '}' {
-					s.i++
-					break
-				}
-				akey, err := s.readString()
-				if err != nil {
-					return nil, err
-				}
-				if err := s.expect(':'); err != nil {
-					return nil, err
-				}
-				switch akey {
+			s.object(func(key string) {
+				switch key {
 				case "ne_id":
-					v, err := s.readInt64()
-					if err != nil {
-						return nil, err
-					}
-					neID = v
+					neID = s.readInt64()
 				case "polygons":
-					if err := s.expect('['); err != nil {
-						return nil, err
-					}
-					for {
-						s.skipWS()
-						if s.peek() == ']' {
-							s.i++
-							break
-						}
-						if err := s.expect('['); err != nil {
-							return nil, err
-						}
-						for {
-							s.skipWS()
-							if s.peek() == ']' {
-								s.i++
-								break
-							}
-							if err := s.expect('['); err != nil {
-								return nil, err
-							}
-							flat := make([]float64, 0, 64)
-							for {
-								s.skipWS()
-								if s.peek() == ']' {
-									s.i++
-									break
-								}
-								if err := s.expect('['); err != nil {
-									return nil, err
-								}
-								lon, err := s.readFloat64()
-								if err != nil {
-									return nil, err
-								}
-								if err := s.expect(','); err != nil {
-									return nil, err
-								}
-								lat, err := s.readFloat64()
-								if err != nil {
-									return nil, err
-								}
-								if err := s.expect(']'); err != nil {
-									return nil, err
-								}
-								flat = append(flat, lon, lat)
-								s.skipComma()
-							}
-							rings = append(rings, flat)
-							s.skipComma()
-						}
-						s.skipComma()
-					}
+					s.array(func() {
+						s.array(func() {
+							ring := make([]float64, 0, 64)
+							s.array(func() {
+								lon, lat := s.readLonLat()
+								ring = append(ring, lon, lat)
+							})
+							rings = append(rings, ring)
+						})
+					})
 				default:
-					if err := s.skipValue(); err != nil {
-						return nil, err
-					}
+					s.skipValue()
 				}
-				s.skipComma()
-			}
+			})
 			ringsByNeID[neID] = rings
-			s.skipComma()
-		}
-		s.skipComma()
+		})
+	})
+	if s.err != nil {
+		return nil, dataErrorf("sea-area-polygons.json.gz: %w", s.err)
 	}
 
 	inputs := make([]seaAreaInput, len(catalogue))
@@ -770,14 +460,14 @@ func loadSeaAreaIndex() (*seaAreaIndex, error) {
 func LoadPortCodeAliases() (map[string]string, error) {
 	data, err := readEmbeddedBytes("port-code-aliases.json")
 	if err != nil {
-		return map[string]string{}, nil
+		return nil, dataErrorf("embedded resource 'port-code-aliases.json' not found: %w", err)
 	}
 	var raw []struct {
 		Code string `json:"code"`
 		Port string `json:"port"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, dataErrorf("port-code-aliases.json: %v", err)
+		return nil, dataErrorf("port-code-aliases.json: %w", err)
 	}
 	out := make(map[string]string, len(raw))
 	for _, item := range raw {
@@ -792,7 +482,7 @@ func LoadPortCodeAliases() (map[string]string, error) {
 func LoadRailHubs() (*RailHubDatabase, error) {
 	data, err := readEmbeddedBytes("rail-hubs.json")
 	if err != nil {
-		return nil, dataErrorf("embedded resource 'rail-hubs.json' not found: %v", err)
+		return nil, dataErrorf("embedded resource 'rail-hubs.json' not found: %w", err)
 	}
 	var raw []struct {
 		ID        string  `json:"id"`
@@ -806,7 +496,7 @@ func LoadRailHubs() (*RailHubDatabase, error) {
 		Lat       float64 `json:"lat"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, dataErrorf("rail-hubs.json: %v", err)
+		return nil, dataErrorf("rail-hubs.json: %w", err)
 	}
 	hubs := make([]*RailHub, len(raw))
 	for i, r := range raw {
@@ -822,211 +512,4 @@ func LoadRailHubs() (*RailHubDatabase, error) {
 		}
 	}
 	return NewRailHubDatabase(hubs)
-}
-
-// jsonScan is a minimal, zero-reflection JSON scanner for the large embedded tuple datasets.
-type jsonScan struct {
-	b []byte
-	i int
-}
-
-func (s *jsonScan) skipWS() {
-	for s.i < len(s.b) {
-		switch s.b[s.i] {
-		case ' ', '\t', '\n', '\r':
-			s.i++
-		default:
-			return
-		}
-	}
-}
-
-func (s *jsonScan) peek() byte {
-	if s.i >= len(s.b) {
-		return 0
-	}
-	return s.b[s.i]
-}
-
-func (s *jsonScan) expect(ch byte) error {
-	s.skipWS()
-	if s.i >= len(s.b) || s.b[s.i] != ch {
-		return dataErrorf("expected '%c' at byte %d", ch, s.i)
-	}
-	s.i++
-	return nil
-}
-
-func (s *jsonScan) skipComma() {
-	s.skipWS()
-	if s.i < len(s.b) && s.b[s.i] == ',' {
-		s.i++
-	}
-}
-
-func (s *jsonScan) readString() (string, error) {
-	s.skipWS()
-	if s.i >= len(s.b) || s.b[s.i] != '"' {
-		return "", dataErrorf("expected string at byte %d", s.i)
-	}
-	start := s.i
-	s.i++
-	escaped := false
-	for s.i < len(s.b) {
-		c := s.b[s.i]
-		s.i++
-		if c == '\\' {
-			escaped = true
-			if s.i < len(s.b) {
-				s.i++
-			}
-			continue
-		}
-		if c == '"' {
-			if !escaped {
-				return string(s.b[start+1 : s.i-1]), nil
-			}
-			var out string
-			if err := json.Unmarshal(s.b[start:s.i], &out); err != nil {
-				return "", err
-			}
-			return out, nil
-		}
-	}
-	return "", dataErrorf("unterminated string at byte %d", start)
-}
-
-func (s *jsonScan) readNullableString() (string, error) {
-	s.skipWS()
-	if s.peek() == 'n' {
-		if s.i+4 <= len(s.b) && string(s.b[s.i:s.i+4]) == "null" {
-			s.i += 4
-			return "", nil
-		}
-		return "", dataErrorf("invalid null literal at byte %d", s.i)
-	}
-	return s.readString()
-}
-
-func (s *jsonScan) readNumberToken() ([]byte, error) {
-	s.skipWS()
-	start := s.i
-	for s.i < len(s.b) {
-		c := s.b[s.i]
-		if (c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E' {
-			s.i++
-			continue
-		}
-		break
-	}
-	if s.i == start {
-		return nil, dataErrorf("expected number at byte %d", start)
-	}
-	return s.b[start:s.i], nil
-}
-
-func (s *jsonScan) readInt() (int, error) {
-	tok, err := s.readNumberToken()
-	if err != nil {
-		return 0, err
-	}
-	v, err := strconv.Atoi(string(tok))
-	if err != nil {
-		return 0, err
-	}
-	return v, nil
-}
-
-func (s *jsonScan) readInt64() (int64, error) {
-	tok, err := s.readNumberToken()
-	if err != nil {
-		return 0, err
-	}
-	return strconv.ParseInt(string(tok), 10, 64)
-}
-
-func (s *jsonScan) readFloat64() (float64, error) {
-	tok, err := s.readNumberToken()
-	if err != nil {
-		return 0, err
-	}
-	return strconv.ParseFloat(string(tok), 64)
-}
-
-func (s *jsonScan) readNullableFloat64() (float64, bool, error) {
-	s.skipWS()
-	if s.peek() == 'n' {
-		if s.i+4 <= len(s.b) && string(s.b[s.i:s.i+4]) == "null" {
-			s.i += 4
-			return 0, false, nil
-		}
-		return 0, false, dataErrorf("invalid null literal at byte %d", s.i)
-	}
-	v, err := s.readFloat64()
-	if err != nil {
-		return 0, false, err
-	}
-	return v, true, nil
-}
-
-func (s *jsonScan) skipValue() error {
-	s.skipWS()
-	switch s.peek() {
-	case '"':
-		_, err := s.readString()
-		return err
-	case '{':
-		s.i++
-		for {
-			s.skipWS()
-			if s.peek() == '}' {
-				s.i++
-				return nil
-			}
-			if _, err := s.readString(); err != nil {
-				return err
-			}
-			if err := s.expect(':'); err != nil {
-				return err
-			}
-			if err := s.skipValue(); err != nil {
-				return err
-			}
-			s.skipComma()
-		}
-	case '[':
-		s.i++
-		for {
-			s.skipWS()
-			if s.peek() == ']' {
-				s.i++
-				return nil
-			}
-			if err := s.skipValue(); err != nil {
-				return err
-			}
-			s.skipComma()
-		}
-	case 't':
-		if s.i+4 <= len(s.b) && string(s.b[s.i:s.i+4]) == "true" {
-			s.i += 4
-			return nil
-		}
-		return dataErrorf("invalid token at byte %d", s.i)
-	case 'f':
-		if s.i+5 <= len(s.b) && string(s.b[s.i:s.i+5]) == "false" {
-			s.i += 5
-			return nil
-		}
-		return dataErrorf("invalid token at byte %d", s.i)
-	case 'n':
-		if s.i+4 <= len(s.b) && string(s.b[s.i:s.i+4]) == "null" {
-			s.i += 4
-			return nil
-		}
-		return dataErrorf("invalid token at byte %d", s.i)
-	default:
-		_, err := s.readNumberToken()
-		return err
-	}
 }
