@@ -46,66 +46,15 @@ func b4AirportFillLoadRows(t *testing.T) []b4AirportFillRow {
 
 func b4AirportFillLoadPublishedRows(t *testing.T) map[string]b4AirportFillPublishedRow {
 	t.Helper()
-	data, err := readEmbeddedGzip("unlocode.json.gz")
+	result := make(map[string]b4AirportFillPublishedRow)
+	err := scanUnLocodes(func(row rawUnLocode) {
+		placed := row.coordinate != nil
+		result[row.code] = b4AirportFillPublishedRow{
+			Code: row.code, Name: row.name, HasLon: placed, HasLat: placed, Functions: row.functions,
+		}
+	})
 	if err != nil {
-		t.Fatalf("readEmbeddedGzip(unlocode.json.gz) failed: %v", err)
-	}
-	result := make(map[string]b4AirportFillPublishedRow, 120_000)
-	s := jsonScan{b: data}
-	if err := s.expect('['); err != nil {
-		t.Fatalf("unlocode.json.gz: %v", err)
-	}
-	for {
-		s.skipWS()
-		if s.peek() == ']' {
-			break
-		}
-		if err := s.expect('['); err != nil {
-			t.Fatalf("unlocode.json.gz row: %v", err)
-		}
-		code, err := s.readString()
-		if err != nil {
-			t.Fatalf("unlocode.json.gz code: %v", err)
-		}
-		if err := s.expect(','); err != nil {
-			t.Fatalf("unlocode.json.gz: %v", err)
-		}
-		name, err := s.readNullableString()
-		if err != nil {
-			t.Fatalf("unlocode.json.gz name: %v", err)
-		}
-		if err := s.expect(','); err != nil {
-			t.Fatalf("unlocode.json.gz: %v", err)
-		}
-		_, hasLon, err := s.readNullableFloat64()
-		if err != nil {
-			t.Fatalf("unlocode.json.gz lon: %v", err)
-		}
-		if err := s.expect(','); err != nil {
-			t.Fatalf("unlocode.json.gz: %v", err)
-		}
-		_, hasLat, err := s.readNullableFloat64()
-		if err != nil {
-			t.Fatalf("unlocode.json.gz lat: %v", err)
-		}
-		if err := s.expect(','); err != nil {
-			t.Fatalf("unlocode.json.gz: %v", err)
-		}
-		fnInt, err := s.readInt()
-		if err != nil {
-			t.Fatalf("unlocode.json.gz functions: %v", err)
-		}
-		if err := s.expect(']'); err != nil {
-			t.Fatalf("unlocode.json.gz: %v", err)
-		}
-		result[code] = b4AirportFillPublishedRow{
-			Code:      code,
-			Name:      name,
-			HasLon:    hasLon,
-			HasLat:    hasLat,
-			Functions: LocationFunctions(fnInt),
-		}
-		s.skipComma()
+		t.Fatal(err)
 	}
 	return result
 }

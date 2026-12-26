@@ -292,7 +292,7 @@ func (p *MovementPlan) PickupTo(dest Waypoint, by TransportMode) *MovementPlan {
 				"Pickup legs must be the first legs in a movement plan, and PickupTo cannot follow PlanFromPickups.")}
 		}
 	}
-	return p.appendLeg(dest, by, LegPickup, false)
+	return p.appendLeg(dest, by, LegPickup)
 }
 
 // ThenTo adds a main-carriage leg.
@@ -308,7 +308,7 @@ func (p *MovementPlan) ThenTo(dest Waypoint, by TransportMode) *MovementPlan {
 			return &MovementPlan{err: opErrorf("No leg can be added after the delivery leg.")}
 		}
 	}
-	return p.appendLeg(dest, by, LegMain, false)
+	return p.appendLeg(dest, by, LegMain)
 }
 
 // DeliverTo adds a final delivery leg.
@@ -319,7 +319,7 @@ func (p *MovementPlan) DeliverTo(dest Waypoint, by TransportMode) *MovementPlan 
 	if p.err != nil {
 		return &MovementPlan{err: p.err}
 	}
-	return p.appendLeg(dest, by, LegDelivery, false)
+	return p.appendLeg(dest, by, LegDelivery)
 }
 
 // DeliverToEach adds one or more delivery runs starting at the current waypoint and marks the plan complete.
@@ -374,7 +374,7 @@ func (p *MovementPlan) DeliverToEach(runs ...*DeliveryRun) *MovementPlan {
 	return &MovementPlan{legs: legs, current: last, isComplete: true}
 }
 
-func (p *MovementPlan) appendLeg(dest Waypoint, mode TransportMode, kind LegKind, completes bool) *MovementPlan {
+func (p *MovementPlan) appendLeg(dest Waypoint, mode TransportMode, kind LegKind) *MovementPlan {
 	if dest.err != nil {
 		return &MovementPlan{err: dest.err}
 	}
@@ -394,7 +394,7 @@ func (p *MovementPlan) appendLeg(dest Waypoint, mode TransportMode, kind LegKind
 		FromKind: p.current.kind,
 		ToKind:   dest.kind,
 	}
-	return &MovementPlan{legs: legs, current: dest, isComplete: completes}
+	return &MovementPlan{legs: legs, current: dest}
 }
 
 func sameWaypointPlace(a, b Waypoint) bool {

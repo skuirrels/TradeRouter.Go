@@ -13,6 +13,9 @@ const (
 	seaAreaMaxChordKm = 10.0
 	// seaAreaCellDegrees is the square grid cell side length in degrees indexing polygon segments.
 	seaAreaCellDegrees = 1.0
+	// seaAreaMinVisitKm is the shortest stay in an area that is reported (1 mm). On a lane that runs
+	// along a boundary, last-digit rounding alone can produce shorter ones.
+	seaAreaMinVisitKm = 1e-6
 )
 
 type seaAreaInput struct {
@@ -237,7 +240,7 @@ func (w *seaAreaWalk) setInside(area int, inside bool, km float64) {
 	}
 	if inside {
 		w.enteredKm[area] = km
-	} else if km > w.enteredKm[area] {
+	} else if km-w.enteredKm[area] >= seaAreaMinVisitKm {
 		w.intervals = append(w.intervals, areaInterval{
 			area:    area,
 			enterKm: w.enteredKm[area],
@@ -299,13 +302,6 @@ func mergeSeaAreaIntervalsInto(intervals, byArea, merged []areaInterval) []areaI
 		return cmp.Compare(a.area, b.area)
 	})
 	return merged
-}
-
-func mergeSeaAreaIntervals(intervals []areaInterval) []areaInterval {
-	if len(intervals) == 0 {
-		return nil
-	}
-	return mergeSeaAreaIntervalsInto(intervals, nil, make([]areaInterval, 0, len(intervals)))
 }
 
 type greatCircleArc struct {

@@ -201,20 +201,54 @@ func UnmarshalGeometry(data []byte) (Geometry, error) {
 	}
 	switch raw.Type {
 	case "LineString":
-		var coords [][2]float64
-		if err := json.Unmarshal(raw.Coordinates, &coords); err != nil {
+		var line []wirePosition
+		if err := json.Unmarshal(raw.Coordinates, &line); err != nil {
 			return nil, err
 		}
-		return &LineString{Coordinates: coords}, nil
+		return &LineString{Coordinates: positionsFromWire(line)}, nil
 	case "MultiLineString":
-		var coords [][][2]float64
-		if err := json.Unmarshal(raw.Coordinates, &coords); err != nil {
+		var lines [][]wirePosition
+		if err := json.Unmarshal(raw.Coordinates, &lines); err != nil {
 			return nil, err
+		}
+		if lines == nil {
+			return &MultiLineString{}, nil
+		}
+		coords := make([][][2]float64, len(lines))
+		for i, line := range lines {
+			coords[i] = positionsFromWire(line)
 		}
 		return &MultiLineString{Coordinates: coords}, nil
 	default:
 		return nil, dataErrorf("Unsupported route geometry type '%s'.", raw.Type)
 	}
+}
+
+// wirePosition decodes one GeoJSON position. Decoding straight into [2]float64 would silently fill
+// a missing or null number with zero. Numbers after the first two, such as altitude, are ignored.
+type wirePosition [2]float64
+
+func (p *wirePosition) UnmarshalJSON(data []byte) error {
+	var values []*float64
+	if err := json.Unmarshal(data, &values); err != nil {
+		return err
+	}
+	if len(values) < 2 || values[0] == nil || values[1] == nil {
+		return dataErrorf("a GeoJSON position needs a longitude and a latitude, got %s", data)
+	}
+	p[0], p[1] = *values[0], *values[1]
+	return nil
+}
+
+func positionsFromWire(line []wirePosition) [][2]float64 {
+	if line == nil {
+		return nil
+	}
+	out := make([][2]float64, len(line))
+	for i, p := range line {
+		out[i] = p
+	}
+	return out
 }
 
 // Feature represents a GeoJSON Feature containing route geometry and properties.
@@ -235,6 +269,33 @@ func (f Feature) MarshalJSON() ([]byte, error) {
 		Geometry:   f.Geometry,
 		Properties: f.Properties,
 	})
+}
+
+// UnmarshalJSON decodes a GeoJSON Feature written by MarshalJSON.
+func (f *Feature) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return nil
+	}
+	var wire struct {
+		Type       string          `json:"type"`
+		Geometry   json.RawMessage `json:"geometry"`
+		Properties RouteProperties `json:"properties"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	if wire.Type != "Feature" {
+		return dataErrorf("Expected GeoJSON type 'Feature', got '%s'.", wire.Type)
+	}
+	var geometry Geometry
+	if wire.Geometry != nil {
+		var err error
+		if geometry, err = UnmarshalGeometry(wire.Geometry); err != nil {
+			return err
+		}
+	}
+	*f = Feature{Geometry: geometry, Properties: wire.Properties}
+	return nil
 }
 
 // ToJSON serializes the feature to a compact or indented GeoJSON string.
@@ -318,6 +379,26 @@ func (fc FeatureCollection) MarshalJSON() ([]byte, error) {
 		Features:   features,
 		Properties: fc.Properties,
 	})
+}
+
+// UnmarshalJSON decodes a GeoJSON FeatureCollection written by MarshalJSON.
+func (fc *FeatureCollection) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return nil
+	}
+	var wire struct {
+		Type       string              `json:"type"`
+		Features   []*Feature          `json:"features"`
+		Properties *MovementProperties `json:"properties"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	if wire.Type != "FeatureCollection" {
+		return dataErrorf("Expected GeoJSON type 'FeatureCollection', got '%s'.", wire.Type)
+	}
+	*fc = FeatureCollection{Features: wire.Features, Properties: wire.Properties}
+	return nil
 }
 
 // ToJSON serializes the collection to a compact or indented GeoJSON string.

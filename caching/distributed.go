@@ -19,6 +19,9 @@ const (
 )
 
 // ByteCache is the minimal interface implemented by distributed byte stores (Redis, PostgreSQL, etc.).
+//
+// Get must return nil, nil when key is absent or expired. Convert a store's own "not found" error,
+// such as redis.Nil, to nil, nil; any error is reported as a cache failure.
 type ByteCache interface {
 	Get(ctx context.Context, key string) ([]byte, error)
 	Set(ctx context.Context, key string, value []byte, ttl time.Duration) error
@@ -161,7 +164,7 @@ func (d *DistributedRoadRouteCache) Get(ctx context.Context, key RoadRouteCacheK
 	}
 	var entry *cachedRoadRoute
 	if err := json.Unmarshal(payload, &entry); err != nil {
-		return nil, fmt.Errorf("%w: The cached road route for '%s' is not valid JSON: %v",
+		return nil, fmt.Errorf("%w: The cached road route for '%s' is not valid JSON: %w",
 			traderouter.ErrInvalidData, key.Value, err)
 	}
 	if entry == nil {

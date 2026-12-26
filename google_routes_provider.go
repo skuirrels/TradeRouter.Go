@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"strconv"
@@ -104,7 +103,7 @@ func (p *GoogleRoutesRoadRouteProvider) Route(ctx context.Context, req RoadRoute
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.requestURL, bytes.NewReader(reqBody))
 	if err != nil {
-		return p.unavailable(fmt.Sprintf("Google Routes was unavailable: %v", err)), nil
+		return p.unavailable(fmt.Sprintf("Google Routes was unavailable: %v", withoutURL(err))), nil
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("X-Goog-Api-Key", p.apiKey)
@@ -118,11 +117,11 @@ func (p *GoogleRoutesRoadRouteProvider) Route(ctx context.Context, req RoadRoute
 		if isTimeoutErr(err) {
 			return p.unavailable("The Google Routes request timed out."), nil
 		}
-		return p.unavailable(fmt.Sprintf("Google Routes was unavailable: %v", err)), nil
+		return p.unavailable(fmt.Sprintf("Google Routes was unavailable: %v", withoutURL(err))), nil
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readProviderBody(resp.Body)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

@@ -88,7 +88,7 @@ func (p *OSRMRoadRouteProvider) Route(ctx context.Context, req RoadRouteRequest)
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
 	if err != nil {
-		return p.unavailable(fmt.Sprintf("OSRM was unavailable: %v", err)), nil
+		return p.unavailable(fmt.Sprintf("OSRM was unavailable: %v", withoutURL(err))), nil
 	}
 	resp, err := p.httpClient.Do(httpReq)
 	if err != nil {
@@ -98,11 +98,11 @@ func (p *OSRMRoadRouteProvider) Route(ctx context.Context, req RoadRouteRequest)
 		if isTimeoutErr(err) {
 			return p.unavailable("The OSRM request timed out."), nil
 		}
-		return p.unavailable(fmt.Sprintf("OSRM was unavailable: %v", err)), nil
+		return p.unavailable(fmt.Sprintf("OSRM was unavailable: %v", withoutURL(err))), nil
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readProviderBody(resp.Body)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -115,6 +115,9 @@ func (p *OSRMRoadRouteProvider) Route(ctx context.Context, req RoadRouteRequest)
 
 	var payload *osrmResponse
 	if err := json.Unmarshal(body, &payload); err != nil {
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return p.unavailable(fmt.Sprintf("OSRM returned HTTP %d without a JSON body.", resp.StatusCode)), nil
+		}
 		return p.unavailable(fmt.Sprintf("OSRM returned invalid JSON: %v", err)), nil
 	}
 	if payload == nil {
@@ -247,6 +250,28 @@ func readProviderGeometry(raw [][]float64) []Coordinate {
 		coords[i] = Coordinate{Longitude: lon, Latitude: lat}
 	}
 	return coords
+}
+
+// maxProviderResponseBytes bounds how much of a road provider's reply is held in memory. A
+// full-detail route across a continent is a few megabytes.
+const maxProviderResponseBytes = 64 << 20
+
+func readProviderBody(r io.Reader) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, maxProviderResponseBytes+1))
+	if err == nil && len(body) > maxProviderResponseBytes {
+		return nil, fmt.Errorf("the response is larger than %d MiB", maxProviderResponseBytes>>20)
+	}
+	return body, err
+}
+
+// withoutURL drops the request URL that net/http adds to its errors. It holds the endpoints'
+// coordinates and possibly a user name, and the message can end up in a leg warning.
+func withoutURL(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return urlErr.Err
+	}
+	return err
 }
 
 func isTimeoutErr(err error) bool {

@@ -35,6 +35,9 @@ func NewAreaFeature(coords []Coordinate, name string, preferredPorts []*PortProp
 			if p == nil {
 				return nil, argErrorf("preferred ports cannot contain nil entries")
 			}
+			if err := p.validate(); err != nil {
+				return nil, err
+			}
 			copiedPorts[i] = p
 		}
 	}

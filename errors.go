@@ -33,6 +33,7 @@ type codedError struct {
 	sentinel error
 	msg      string
 	param    string
+	cause    error
 }
 
 func (e *codedError) Error() string {
@@ -44,6 +45,11 @@ func (e *codedError) Is(target error) bool {
 		return true
 	}
 	return e.sentinel == ErrOutOfRange && target == ErrInvalidArgument
+}
+
+// Unwrap returns the underlying error, if any.
+func (e *codedError) Unwrap() error {
+	return e.cause
 }
 
 // Param returns the parameter name associated with the error, if any.
@@ -67,6 +73,8 @@ func formatErrorf(format string, args ...any) error {
 	return &codedError{sentinel: ErrFormat, msg: fmt.Sprintf(format, args...)}
 }
 
+// dataErrorf accepts %w, so callers can still find the cause with errors.Is and errors.As.
 func dataErrorf(format string, args ...any) error {
-	return &codedError{sentinel: ErrInvalidData, msg: fmt.Sprintf(format, args...)}
+	err := fmt.Errorf(format, args...)
+	return &codedError{sentinel: ErrInvalidData, msg: err.Error(), cause: errors.Unwrap(err)}
 }

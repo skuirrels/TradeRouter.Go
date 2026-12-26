@@ -116,17 +116,21 @@ type PortProps struct {
 
 // NewPortProps validates and constructs a PortProps entry.
 func NewPortProps(portID string, share float64, props map[string]any) (*PortProps, error) {
-	if strings.TrimSpace(portID) == "" {
-		return nil, argErrorf("PortId cannot be null or whitespace.")
+	pp := &PortProps{PortID: portID, Share: share, Props: props}
+	if err := pp.validate(); err != nil {
+		return nil, err
 	}
-	if math.IsNaN(share) || math.IsInf(share, 0) || share <= 0 {
-		return nil, rangeErrorf("share", "Share must be finite and greater than zero: %v", share)
+	return pp, nil
+}
+
+func (pp *PortProps) validate() error {
+	if strings.TrimSpace(pp.PortID) == "" {
+		return argErrorf("PortId cannot be null or whitespace.")
 	}
-	return &PortProps{
-		PortID: portID,
-		Share:  share,
-		Props:  props,
-	}, nil
+	if math.IsNaN(pp.Share) || math.IsInf(pp.Share, 0) || pp.Share <= 0 {
+		return rangeErrorf("share", "Share must be finite and greater than zero: %v", pp.Share)
+	}
+	return nil
 }
 
 // TryGetCoordinate returns the custom coordinate specified by 'x' and 'y' in Props, if present and usable.

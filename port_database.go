@@ -2,8 +2,10 @@ package traderouter
 
 import (
 	"math"
+	"slices"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 // PortParameters configures filtering, selection, and polygon-weighting of maritime ports.
@@ -87,6 +89,7 @@ type PortPair struct {
 // It is immutable: ports are copied in, and every exported lookup returns independent copies.
 type PortDatabase struct {
 	ports       []*Port
+	keys        []portKey // parallel to ports
 	portsByCode map[string][]*Port
 	kdTree      *KDTree[*Port]
 }
@@ -101,6 +104,17 @@ func newPortDatabaseOwning(ports []*Port) (*PortDatabase, error) {
 	list := make([]*Port, len(ports))
 	byCode := make(map[string][]*Port, len(ports))
 	treeItems := make([]KDItem[*Port], len(ports))
+	keys := make([]portKey, len(ports))
+	vecs := make([]unitVec3, len(ports))
+	normalized := make(map[string]string) // the same few hundred names repeat across ports
+	normalize := func(country string) string {
+		n, ok := normalized[country]
+		if !ok {
+			n = normalizeCountry(country)
+			normalized[country] = n
+		}
+		return n
+	}
 
 	for i, p := range ports {
 		if p == nil {
@@ -117,20 +131,23 @@ func newPortDatabaseOwning(ports []*Port) (*PortDatabase, error) {
 		}
 		list[i] = p
 		treeItems[i] = KDItem[*Port]{Point: p.Coordinate, Value: p}
+		x, y, z := toUnitVectorUnchecked(p.Coordinate)
+		vecs[i] = unitVec3{x: x, y: y, z: z}
+		keys[i] = portKey{vec: vecs[i], country: normalize(p.Country), toCountries: make([]string, len(p.ToCountries))}
+		for j, c := range p.ToCountries {
+			keys[i].toCountries[j] = normalize(c)
+		}
 		if p.PortCode != "" {
 			key := strings.ToUpper(p.PortCode)
 			byCode[key] = append(byCode[key], p)
 		}
 	}
 
-	tree, err := NewKDTree(treeItems)
-	if err != nil {
-		return nil, err
-	}
 	return &PortDatabase{
 		ports:       list,
+		keys:        keys,
 		portsByCode: byCode,
-		kdTree:      tree,
+		kdTree:      newKDTreeWithVecs(treeItems, vecs),
 	}, nil
 }
 
@@ -225,103 +242,95 @@ func (db *PortDatabase) QueryClosestPort(
 		return nil, err
 	}
 
-	hasCountry := strings.TrimSpace(country) != ""
-	hasToCountry := strings.TrimSpace(toCountry) != ""
+	want := portFilter{terminals: onlyTerminals}
+	if strings.TrimSpace(country) != "" {
+		want.byCountry, want.country = true, normalizeCountry(country)
+	}
+	if strings.TrimSpace(toCountry) != "" {
+		want.byToCountry, want.toCountry = true, normalizeCountry(toCountry)
+	}
 
 	// Fast path: O(log N) spherical KD-tree lookup when no filters are active.
-	if !onlyTerminals && !hasCountry && !hasToCountry {
+	if want == (portFilter{}) {
 		return db.FindNearestPort(point)
 	}
-
-	normCountry := ""
-	if hasCountry {
-		normCountry = normalizeCountry(country)
-	}
-	normToCountry := ""
-	if hasToCountry {
-		normToCountry = normalizeCountry(toCountry)
+	if !strict {
+		want = db.relax(want)
 	}
 
 	px, py, pz := toUnitVectorUnchecked(point)
-
-	// Single-pass fast path when strict filtering is requested.
-	if strict {
-		var best *Port
-		bestDistSq := math.Inf(1)
-		for _, p := range db.ports {
-			if onlyTerminals && !p.IsTerminal() {
-				continue
-			}
-			if hasCountry && !matchesCountry(p, normCountry) {
-				continue
-			}
-			if hasToCountry && !matchesToCountry(p, normToCountry) {
-				continue
-			}
-			dx, dy, dz := toUnitVectorUnchecked(p.Coordinate)
-			dx -= px
-			dy -= py
-			dz -= pz
-			if dSq := dx*dx + dy*dy + dz*dz; dSq < bestDistSq {
-				bestDistSq = dSq
-				best = p
-			}
-		}
-		return best.clone(), nil
-	}
-
-	// Non-strict path drops only individual filters that match zero remaining candidates.
-	candidates := db.ports
-	if onlyTerminals {
-		var filtered []*Port
-		for _, p := range candidates {
-			if p.IsTerminal() {
-				filtered = append(filtered, p)
-			}
-		}
-		if len(filtered) > 0 {
-			candidates = filtered
-		}
-	}
-	if hasCountry {
-		var filtered []*Port
-		for _, p := range candidates {
-			if matchesCountry(p, normCountry) {
-				filtered = append(filtered, p)
-			}
-		}
-		if len(filtered) > 0 {
-			candidates = filtered
-		}
-	}
-	if hasToCountry {
-		var filtered []*Port
-		for _, p := range candidates {
-			if matchesToCountry(p, normToCountry) {
-				filtered = append(filtered, p)
-			}
-		}
-		if len(filtered) > 0 {
-			candidates = filtered
-		}
-	}
-	if len(candidates) == 0 {
-		candidates = db.ports
-	}
-
-	var best *Port
+	best := -1
 	bestDistSq := math.Inf(1)
-	for _, p := range candidates {
-		dx, dy, dz := toUnitVectorUnchecked(p.Coordinate)
-		dx -= px
-		dy -= py
-		dz -= pz
+	for i := range db.keys {
+		if !db.matches(i, &want) {
+			continue
+		}
+		v := &db.keys[i].vec
+		dx, dy, dz := v.x-px, v.y-py, v.z-pz
 		if dSq := dx*dx + dy*dy + dz*dz; dSq < bestDistSq {
 			bestDistSq = dSq
-			best = p
+			best = i
 		}
 	}
-	return best.clone(), nil
+	if best < 0 {
+		return nil, nil
+	}
+	return db.ports[best].clone(), nil
+}
+
+// portKey holds the values QueryClosestPort compares, computed once per port.
+type portKey struct {
+	vec         unitVec3
+	country     string
+	toCountries []string
+}
+
+// portFilter selects ports. Countries are normalized; an inactive filter matches every port.
+type portFilter struct {
+	terminals              bool
+	byCountry, byToCountry bool
+	country, toCountry     string
+}
+
+func (db *PortDatabase) matches(i int, f *portFilter) bool {
+	p, key := db.ports[i], &db.keys[i]
+	if f.terminals && !p.IsTerminal() {
+		return false
+	}
+	if f.byCountry && key.country != f.country &&
+		!(len(f.country) == 2 && len(p.PortCode) >= 2 && strings.EqualFold(p.PortCode[:2], f.country)) {
+		return false
+	}
+	return !f.byToCountry || slices.Contains(key.toCountries, f.toCountry)
+}
+
+// relax applies the filters in turn and drops each one that would leave no port.
+func (db *PortDatabase) relax(want portFilter) portFilter {
+	var kept portFilter
+	keepIfAnyMatch := func(next portFilter) {
+		for i := range db.ports {
+			if db.matches(i, &next) {
+				kept = next
+				return
+			}
+		}
+	}
+	if want.terminals {
+		next := kept
+		next.terminals = true
+		keepIfAnyMatch(next)
+	}
+	if want.byCountry {
+		next := kept
+		next.byCountry, next.country = true, want.country
+		keepIfAnyMatch(next)
+	}
+	if want.byToCountry {
+		next := kept
+		next.byToCountry, next.toCountry = true, want.toCountry
+		keepIfAnyMatch(next)
+	}
+	return kept
 }
 
 // GetPreferredPorts returns preferred ports for the smallest area containing point,
@@ -484,35 +493,12 @@ func (db *PortDatabase) GetSelectedPortMatrix(
 	return matrix, nil
 }
 
-func matchesCountry(p *Port, normCountry string) bool {
-	if normalizeCountry(p.Country) == normCountry {
-		return true
-	}
-	if len(normCountry) == 2 && len(p.PortCode) >= 2 && strings.EqualFold(p.PortCode[:2], normCountry) {
-		return true
-	}
-	return false
-}
-
-func matchesToCountry(p *Port, normToCountry string) bool {
-	for _, tc := range p.ToCountries {
-		if normalizeCountry(tc) == normToCountry {
-			return true
-		}
-	}
-	return false
-}
-
+// normalizeCountry upper-cases country and keeps only its letters and digits, in any script.
 func normalizeCountry(country string) string {
-	var b strings.Builder
-	b.Grow(len(country))
-	for _, r := range country {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
-			if r >= 'a' && r <= 'z' {
-				r -= 32
-			}
-			b.WriteRune(r)
+	return strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return unicode.ToUpper(r)
 		}
-	}
-	return b.String()
+		return -1
+	}, country)
 }
